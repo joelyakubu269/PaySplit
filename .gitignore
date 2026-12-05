@@ -1,0 +1,40 @@
+# Secrets and environment files
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+
+# Go build output
+/bin/
+/dist/
+/tmp/
+*.exe
+*.test
+*.out
+paysplit
+cmd/api/api
+
+# Coverage and profiling
+coverage.out
+coverage.html
+*.prof
+
+# Logs and local data
+*.log
+logs/
+*.dump
+*.sql.gz
+pgdata/
+
+# Docker local overrides
+docker-compose.override.yml
+
+# Postman environments (may contain keys)
+*.postman_environment.json
+
+# Editors and OS
+.idea/
+.vscode/
+.DS_Store
+Thumbs.db
