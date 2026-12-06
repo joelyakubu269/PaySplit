@@ -9,13 +9,13 @@ func split(income int64, expected int64, rules []Rule) (Result, error) {
 	if income < expected {
 		return Result{}, fmt.Errorf("%w: got %d, need %d", ErrBelowExpected, income, expected)
 	}
-	priority, err := highestPriority(rules)
+	rule, err := highestPriority(rules)
 	if err != nil {
 		return Result{Allocations: []Allocation{}, RemainderKobo: income}, nil
 	}
 
 }
-func highestPriority(rules []Rule) (int, error) { // wrote a helper function to help sort out priority issues
+func highestPriority(rules []Rule) (Rule, error) { // wrote a helper function to help sort out priority issues
 	if len(rules) == 0 {
 		return 0, errors.New("you have no rules for allocations yet")
 	}
@@ -23,7 +23,8 @@ func highestPriority(rules []Rule) (int, error) { // wrote a helper function to 
 	for _, r := range rules {
 		if r.Priority < min {
 			min = r.Priority
+			rule = r
 		}
 	}
-	return min, nil
+	return rule, nil // returned rule instead of an int, so i dont have to range in the split function again
 }
