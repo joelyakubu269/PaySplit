@@ -1,4 +1,3 @@
 package engine
 
-type Rule struct {
-}
+type RuleType string // just created a custom type for the Ruletype

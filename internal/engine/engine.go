@@ -1,8 +1,5 @@
 package engine
 
-import (
-	"errors"
-    "fmt"
-    "math"
-    "sort"
-)
+func split(income int64, rules []Rule) {
+
+}
