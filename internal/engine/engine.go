@@ -5,7 +5,7 @@ import (
 	"fmt"
 )
 
-func split(income int64, expected int64, rules []Rule) (Result, error) {
+func Split(income int64, expected int64, rules []Rule) (Result, error) {
 	if income < expected {
 		return Result{}, fmt.Errorf("%w: got %d, need %d", ErrBelowExpected, income, expected)
 	}
@@ -13,18 +13,22 @@ func split(income int64, expected int64, rules []Rule) (Result, error) {
 	if err != nil {
 		return Result{Allocations: []Allocation{}, RemainderKobo: income}, nil
 	}
+	rule.Allocation = income - rule.AmountKobo
 
 }
-func highestPriority(rules []Rule) (Rule, error) { // wrote a helper function to help sort out priority issues
+func highestPriority(rules []Rule) ([]Rule, error) { // wrote a helper function to help sort out priority issues
 	if len(rules) == 0 {
-		return 0, errors.New("you have no rules for allocations yet")
+		return nil, errors.New("you have no rules for allocations yet")
 	}
-	min := rules[0].Priority
+	rule := rules[0]
+
+	min := rule.Priority
+	priorities := []Rule{}
 	for _, r := range rules {
 		if r.Priority < min {
 			min = r.Priority
-			rule = r
+			priorities = append(priorities, r)
 		}
 	}
-	return rule, nil // returned rule instead of an int, so i dont have to range in the split function again
+	return priorities, nil // returned rule instead of an int, so i dont have to range in the split function again
 }
