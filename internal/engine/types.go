@@ -15,7 +15,7 @@ const (
 //
 // It carries no label or destination: the engine decides how much, and the
 // caller maps each allocation back to a destination using ID. ID is an opaque
-// string because the database already guarantees uniqueness (ADR-012).
+// string because the database already guarantees uniqueness.
 type Rule struct {
 	ID          string
 	Type        RuleType
