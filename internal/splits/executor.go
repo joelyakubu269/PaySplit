@@ -15,38 +15,75 @@ import (
 	"github.com/joelyakubu269/paysplit/internal/payments"
 )
 
-// HandlePayIn processes a verified charge.success: it credits the collection
-// wallet, then (once per period) runs the split and queues payouts (ADR-005/006).
+// HandlePayIn processes a verified charge.success: it verifies the pay-in with
+// Paystack before crediting the collection wallet, then (once per period) runs
+// the split and queues payouts (ADR-005/006).
 func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 	userID, err := parsePayInRef(ev.Reference)
 	if err != nil {
 		return err
 	}
-	income := toInt64(ev.Data["amount"])
+
+	q := db.New(s.pool)
+
+	// Look up our pending pay-in record to get the expected amount and currency.
+	// Never trust webhook-supplied values alone.
+	payIn, err := q.GetPayInByReference(ctx, ev.Reference)
+	if err != nil {
+		if db.IsNotFound(err) {
+			return fmt.Errorf("no pending pay-in for reference %q", ev.Reference)
+		}
+		return err
+	}
+	if payIn.Status != "pending" {
+		// Already completed or failed: idempotent no-op.
+		return nil
+	}
+
+	// Verify with Paystack OUTSIDE any database transaction.
+	// Sandbox pay-ins are simulated locally and skip provider verification.
+	if payIn.Provider != "sandbox" {
+		verified, err := s.payments.VerifyPayIn(ctx, ev.Reference)
+		if err != nil {
+			// Temporary provider/network error: retryable by the webhook layer.
+			return err
+		}
+		if verified.Status != "success" {
+			return fmt.Errorf("pay-in not successful: %s", verified.Status)
+		}
+		// Validate against our own record, not webhook-supplied values.
+		if verified.AmountKobo != payIn.AmountKobo {
+			return fmt.Errorf("amount mismatch: expected %d kobo, got %d kobo", payIn.AmountKobo, verified.AmountKobo)
+		}
+		if verified.Currency != payIn.Currency {
+			return fmt.Errorf("currency mismatch: expected %s, got %s", payIn.Currency, verified.Currency)
+		}
+		if verified.Reference != payIn.Reference {
+			return fmt.Errorf("reference mismatch")
+		}
+	}
+
+	income := payIn.AmountKobo
 	if income <= 0 {
 		return nil
 	}
 
-	q := db.New(s.pool)
-	user, err := q.GetUserByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	external, err := q.GetExternalWallet(ctx)
-	if err != nil {
-		return err
-	}
-	collection, err := q.GetWalletByUserAndKind(ctx, db.GetWalletByUserAndKindParams{UserID: userID, Kind: "collection"})
-	if err != nil {
-		return err
-	}
-	clearing, err := q.GetWalletByUserAndKind(ctx, db.GetWalletByUserAndKindParams{UserID: userID, Kind: "clearing"})
-	if err != nil {
-		return err
-	}
-
 	jobID := uuid.New()
 	var alreadyProcessed bool
+
+	// Resolve wallet IDs before the transaction (they are read-only lookups).
+	externalWallet, err := q.GetExternalWallet(context.Background())
+	if err != nil {
+		return err
+	}
+	collectionWallet, err := q.GetWalletByUserAndKind(context.Background(), db.GetWalletByUserAndKindParams{UserID: userID, Kind: "collection"})
+	if err != nil {
+		return err
+	}
+	clearingWallet, err := q.GetWalletByUserAndKind(context.Background(), db.GetWalletByUserAndKindParams{UserID: userID, Kind: "clearing"})
+	if err != nil {
+		return err
+	}
 
 	// Phase 1: record the pay-in and the allocation in one transaction.
 	err = db.WithTx(ctx, s.pool, func(tx *db.Queries) error {
@@ -55,16 +92,22 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 			ID: uuid.New(), UserID: userID, Type: "pay_in",
 			Reference: ev.Reference, Note: ledger.Note("salary pay-in"),
 		}, []ledger.Entry{
-			{WalletID: external.ID, Direction: ledger.Debit, AmountKobo: income},
-			{WalletID: collection.ID, Direction: ledger.Credit, AmountKobo: income},
+			{WalletID: externalWallet.ID, Direction: ledger.Debit, AmountKobo: income},
+			{WalletID: collectionWallet.ID, Direction: ledger.Credit, AmountKobo: income},
 		})
 		if err != nil {
 			return err
 		}
 		if !created {
-			// Pay-in already processed by reference: idempotent no-op (ADR-003).
+			// Pay-in already posted by reference: idempotent no-op (ADR-003).
 			alreadyProcessed = true
+			_ = tx.MarkPayInCompleted(ctx, ev.Reference)
 			return nil
+		}
+
+		// Mark the pay-in as completed inside the same transaction.
+		if err := tx.MarkPayInCompleted(ctx, ev.Reference); err != nil {
+			return err
 		}
 
 		// One split per user per period (ADR-003). A repeat is a no-op.
@@ -76,6 +119,11 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 			if db.IsUniqueViolation(err) {
 				return nil
 			}
+			return err
+		}
+
+		user, err := tx.GetUserByID(ctx, userID)
+		if err != nil {
 			return err
 		}
 
@@ -119,7 +167,7 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 			}
 			allocated += a.AmountKobo
 			// Beneficiary payout: money moves to clearing and a pending transfer is queued.
-			entries = append(entries, ledger.Entry{WalletID: clearing.ID, Direction: ledger.Credit, AmountKobo: a.AmountKobo})
+			entries = append(entries, ledger.Entry{WalletID: clearingWallet.ID, Direction: ledger.Credit, AmountKobo: a.AmountKobo})
 			key := transferKey(jobID, ruleID)
 			if _, err := tx.CreateTransfer(ctx, db.CreateTransferParams{
 				ID: uuid.New(), UserID: userID, JobID: jobID,
@@ -130,7 +178,7 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 			}
 		}
 		if allocated > 0 {
-			entries = append(entries, ledger.Entry{WalletID: collection.ID, Direction: ledger.Debit, AmountKobo: allocated})
+			entries = append(entries, ledger.Entry{WalletID: collectionWallet.ID, Direction: ledger.Debit, AmountKobo: allocated})
 			if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 				ID: uuid.New(), UserID: userID, Type: "allocation",
 				Reference: "alloc:" + jobID.String(), Note: ledger.Note("salary split"),
@@ -162,6 +210,8 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 }
 
 // HandleTransfer finalises a transfer when its provider webhook arrives.
+// The provider's transfer verification endpoint is consulted before recording
+// success or failure; the webhook's status field is never trusted alone.
 func (s *Service) HandleTransfer(ctx context.Context, ev payments.Event) error {
 	q := db.New(s.pool)
 	transfer, err := q.GetTransferByIdempotencyKey(ctx, ev.Reference)
@@ -171,6 +221,26 @@ func (s *Service) HandleTransfer(ctx context.Context, ev payments.Event) error {
 		}
 		return err
 	}
+
+	// Verify with Paystack OUTSIDE any database transaction.
+	verifiedStatus, err := s.payments.VerifyTransfer(ctx, ev.Reference)
+	if err != nil {
+		// Temporary provider/network error: retryable by the webhook layer.
+		return err
+	}
+
+	// Map verified provider status explicitly. Pending or ambiguous statuses
+	// remain pending; they are not treated as failures.
+	switch verifiedStatus {
+	case "success":
+		// fall through to settlement
+	case "failed", "reversed":
+		// fall through to reversal
+	default:
+		// "pending" or any unknown status: leave the transfer as-is.
+		return nil
+	}
+
 	external, err := q.GetExternalWallet(ctx)
 	if err != nil {
 		return err
@@ -184,9 +254,8 @@ func (s *Service) HandleTransfer(ctx context.Context, ev payments.Event) error {
 		return err
 	}
 
-	status := strings.ToLower(ev.String("status"))
 	return db.WithTx(ctx, s.pool, func(tx *db.Queries) error {
-		switch status {
+		switch verifiedStatus {
 		case "success":
 			if _, err := tx.MarkTransferSuccess(ctx, db.MarkTransferSuccessParams{ID: transfer.ID, ProviderCode: pgtype.Text{String: ev.String("transfer_code"), Valid: true}}); err != nil {
 				return err

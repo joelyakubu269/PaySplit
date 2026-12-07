@@ -61,7 +61,8 @@ type TransactionStatus struct {
 // VerifyTransaction confirms a pay-in's final status.
 func (c *Client) VerifyTransaction(ctx context.Context, reference string) (TransactionStatus, error) {
 	var resp struct {
-		Data struct {
+		Status bool `json:"status"`
+		Data   struct {
 			Status   string `json:"status"`
 			Amount   int64  `json:"amount"`
 			Currency string `json:"currency"`
@@ -71,6 +72,29 @@ func (c *Client) VerifyTransaction(ctx context.Context, reference string) (Trans
 		return TransactionStatus{}, err
 	}
 	return TransactionStatus{Status: resp.Data.Status, AmountKobo: resp.Data.Amount, Currency: resp.Data.Currency}, nil
+}
+
+// VerifiedPayIn is the result of verifying a pay-in with Paystack.
+type VerifiedPayIn struct {
+	Reference string
+	AmountKobo  int64
+	Currency    string
+	Status      string
+}
+
+// VerifyPayIn confirms a pay-in's status with Paystack and returns the verified
+// fields. It must be called outside any database transaction.
+func (c *Client) VerifyPayIn(ctx context.Context, reference string) (*VerifiedPayIn, error) {
+	ts, err := c.VerifyTransaction(ctx, reference)
+	if err != nil {
+		return nil, err
+	}
+	return &VerifiedPayIn{
+		Reference:  reference,
+		AmountKobo: ts.AmountKobo,
+		Currency:   ts.Currency,
+		Status:     ts.Status,
+	}, nil
 }
 
 // CreateRecipient registers a beneficiary bank account and returns its recipient code.

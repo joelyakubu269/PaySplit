@@ -8,6 +8,7 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/db"
 )
@@ -67,6 +68,18 @@ func (s *Service) callbackURL() string { return s.payInCallbackURL }
 // (ADR-009). It is only reachable when the server is not in production.
 func (s *Service) RunSandboxPayIn(ctx context.Context, userID uuid.UUID, amountKobo int64) error {
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(s.pool)
+	if _, err := q.CreatePayIn(ctx, db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: amountKobo,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "sandbox",
+	}); err != nil {
+		return err
+	}
 	ev := Event{Type: "charge.success", Reference: ref, Data: map[string]any{"reference": ref, "amount": amountKobo}}
 	if s.onPayIn == nil {
 		return errors.New("pay-in handler not configured")
@@ -87,10 +100,27 @@ func (s *Service) ParseEvent(raw []byte) (Event, error) {
 	return Event{Type: body.Event, Reference: ref, Data: body.Data}, nil
 }
 
-// InitializePayIn creates a Paystack payment link for a user's salary.
+// InitializePayIn creates a Paystack payment link for a user's salary and
+// records a pending pay-in so the webhook can verify against our own record.
 func (s *Service) InitializePayIn(ctx context.Context, email string, userID uuid.UUID, amountKobo int64, callbackURL string) (InitializedTransaction, error) {
 	reference := "payin:" + userID.String() + ":" + uuid.NewString()
-	return s.client.InitializeTransaction(ctx, email, amountKobo, reference, callbackURL)
+	init, err := s.client.InitializeTransaction(ctx, email, amountKobo, reference, callbackURL)
+	if err != nil {
+		return InitializedTransaction{}, err
+	}
+	q := db.New(s.pool)
+	if _, err := q.CreatePayIn(ctx, db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  reference,
+		AmountKobo: amountKobo,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "paystack",
+	}); err != nil {
+		return InitializedTransaction{}, err
+	}
+	return init, nil
 }
 
 // CreateRecipient registers a beneficiary account with the provider.
@@ -108,9 +138,16 @@ func (s *Service) VerifyTransfer(ctx context.Context, reference string) (string,
 	return s.client.VerifyTransfer(ctx, reference)
 }
 
-// HandleWebhook verifies, deduplicates and dispatches a provider webhook. It
-// always returns 200 for a well-formed, correctly signed event so the provider
-// does not retry (ADR-004).
+// VerifyPayIn confirms a pay-in's status and details with the provider.
+func (s *Service) VerifyPayIn(ctx context.Context, reference string) (*VerifiedPayIn, error) {
+	return s.client.VerifyPayIn(ctx, reference)
+}
+
+// HandleWebhook verifies, deduplicates and dispatches a provider webhook.
+// It is concurrency-safe: simultaneous deliveries of the same event use an
+// atomic claim so only one processes it. A business-processing failure is
+// reported with HTTP 500 so Paystack retries; the event is marked failed and
+// can be retried on the next delivery. Completed events are never reprocessed.
 func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -126,42 +163,70 @@ func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		respondError(w, http.StatusBadRequest, "invalid_json", "could not parse event")
 		return
 	}
-	// Deduplicate on (provider, event_id). A duplicate is acknowledged and skipped.
+
 	eventID := ev.Type + ":" + ev.Reference
 	q := db.New(s.pool)
-	if _, err := q.GetWebhookEvent(r.Context(), db.GetWebhookEventParams{Provider: "paystack", EventID: eventID}); err == nil {
-		respondOK(w)
-		return
-	} else if !db.IsNotFound(err) {
-		respondError(w, http.StatusInternalServerError, "internal_error", "lookup failed")
-		return
-	}
-	if _, err := q.CreateWebhookEvent(r.Context(), db.CreateWebhookEventParams{
+
+	// Record the event. The first delivery wins the INSERT; duplicates hit the
+	// unique constraint on (provider, event_id).
+	if _, insertErr := q.CreateWebhookEvent(r.Context(), db.CreateWebhookEventParams{
 		ID:        uuid.New(),
 		Provider:  "paystack",
 		EventID:   eventID,
 		EventType: ev.Type,
 		Payload:   raw,
-	}); err != nil {
-		if !db.IsUniqueViolation(err) {
-			respondError(w, http.StatusInternalServerError, "internal_error", "insert failed")
-			return
-		}
+	}); insertErr != nil && !db.IsUniqueViolation(insertErr) {
+		respondError(w, http.StatusInternalServerError, "internal_error", "could not record event")
+		return
+	}
+
+	// Fetch the row whether we just created it or it already existed.
+	event, getErr := q.GetWebhookEvent(r.Context(), db.GetWebhookEventParams{Provider: "paystack", EventID: eventID})
+	if getErr != nil {
+		respondError(w, http.StatusInternalServerError, "internal_error", "could not look up event")
+		return
+	}
+
+	// Never reprocess a completed event.
+	if event.Status == "completed" {
 		respondOK(w)
 		return
 	}
 
-	switch {
-	case ev.Type == "charge.success" && s.onPayIn != nil:
-		err = s.onPayIn(r.Context(), ev)
-	case len(ev.Type) >= 9 && ev.Type[:9] == "transfer." && s.onTransfer != nil:
-		err = s.onTransfer(r.Context(), ev)
-	}
-	if err != nil {
-		// The event is stored; a retry is a no-op. Log and acknowledge.
-		respondOK(w)
+	// Atomically claim the event for processing. Only one delivery can
+	// transition from 'received'/'failed' to 'processing'.
+	event, claimErr := q.ClaimWebhookEvent(r.Context(), event.ID)
+	if claimErr != nil {
+		if db.IsNotFound(claimErr) {
+			// Another delivery already claimed it; let them handle it.
+			respondOK(w)
+			return
+		}
+		respondError(w, http.StatusInternalServerError, "internal_error", "could not claim event")
 		return
 	}
+
+	// We own the event. Dispatch the business reaction.
+	var processErr error
+	switch {
+	case ev.Type == "charge.success" && s.onPayIn != nil:
+		processErr = s.onPayIn(r.Context(), ev)
+	case len(ev.Type) >= 9 && ev.Type[:9] == "transfer." && s.onTransfer != nil:
+		processErr = s.onTransfer(r.Context(), ev)
+	default:
+		// Unknown event type: acknowledge and complete without business action.
+	}
+
+	if processErr != nil {
+		_ = q.MarkWebhookFailed(r.Context(), db.MarkWebhookFailedParams{
+			ID:        event.ID,
+			LastError: pgtype.Text{String: processErr.Error(), Valid: true},
+		})
+		respondError(w, http.StatusInternalServerError, "processing_failed", processErr.Error())
+		return
+	}
+
+	_ = q.MarkWebhookCompleted(r.Context(), event.ID)
 	respondOK(w)
 }
 

@@ -84,6 +84,18 @@ type PasswordResetToken struct {
 	CreatedAt pgtype.Timestamptz
 }
 
+type PayIn struct {
+	ID         uuid.UUID
+	UserID     uuid.UUID
+	Reference  string
+	AmountKobo int64
+	Currency   string
+	Status     string
+	Provider   string
+	CreatedAt  pgtype.Timestamptz
+	UpdatedAt  pgtype.Timestamptz
+}
+
 type PayCycleJob struct {
 	ID          uuid.UUID
 	UserID      uuid.UUID
@@ -177,6 +189,9 @@ type WebhookEvent struct {
 	EventID     string
 	EventType   string
 	Payload     []byte
+	Status      string
+	Attempts    int32
+	LastError   pgtype.Text
 	ProcessedAt pgtype.Timestamptz
 	CreatedAt   pgtype.Timestamptz
 }

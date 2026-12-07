@@ -9,12 +9,13 @@ import (
 	"context"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 const createWebhookEvent = `-- name: CreateWebhookEvent :one
-INSERT INTO webhook_events (id, provider, event_id, event_type, payload)
-VALUES ($1, $2, $3, $4, $5)
-RETURNING id, provider, event_id, event_type, payload, processed_at, created_at
+INSERT INTO webhook_events (id, provider, event_id, event_type, payload, status, attempts)
+VALUES ($1, $2, $3, $4, $5, 'received', 0)
+RETURNING id, provider, event_id, event_type, payload, status, attempts, last_error, processed_at, created_at
 `
 
 type CreateWebhookEventParams struct {
@@ -40,6 +41,9 @@ func (q *Queries) CreateWebhookEvent(ctx context.Context, arg CreateWebhookEvent
 		&i.EventID,
 		&i.EventType,
 		&i.Payload,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
 		&i.ProcessedAt,
 		&i.CreatedAt,
 	)
@@ -47,7 +51,8 @@ func (q *Queries) CreateWebhookEvent(ctx context.Context, arg CreateWebhookEvent
 }
 
 const getWebhookEvent = `-- name: GetWebhookEvent :one
-SELECT id, provider, event_id, event_type, payload, processed_at, created_at FROM webhook_events WHERE provider = $1 AND event_id = $2
+SELECT id, provider, event_id, event_type, payload, status, attempts, last_error, processed_at, created_at
+FROM webhook_events WHERE provider = $1 AND event_id = $2
 `
 
 type GetWebhookEventParams struct {
@@ -64,23 +69,67 @@ func (q *Queries) GetWebhookEvent(ctx context.Context, arg GetWebhookEventParams
 		&i.EventID,
 		&i.EventType,
 		&i.Payload,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
 		&i.ProcessedAt,
 		&i.CreatedAt,
 	)
 	return i, err
 }
 
-const markWebhookProcessed = `-- name: MarkWebhookProcessed :exec
-UPDATE webhook_events SET processed_at = now()
-WHERE provider = $1 AND event_id = $2
+const claimWebhookEvent = `-- name: ClaimWebhookEvent :one
+UPDATE webhook_events
+SET status = 'processing', attempts = attempts + 1
+WHERE id = $1 AND status IN ('received', 'failed')
+RETURNING id, provider, event_id, event_type, payload, status, attempts, last_error, processed_at, created_at
 `
 
-type MarkWebhookProcessedParams struct {
-	Provider string
-	EventID  string
+type ClaimWebhookEventParams struct {
+	ID uuid.UUID
 }
 
-func (q *Queries) MarkWebhookProcessed(ctx context.Context, arg MarkWebhookProcessedParams) error {
-	_, err := q.db.Exec(ctx, markWebhookProcessed, arg.Provider, arg.EventID)
+func (q *Queries) ClaimWebhookEvent(ctx context.Context, id uuid.UUID) (WebhookEvent, error) {
+	row := q.db.QueryRow(ctx, claimWebhookEvent, id)
+	var i WebhookEvent
+	err := row.Scan(
+		&i.ID,
+		&i.Provider,
+		&i.EventID,
+		&i.EventType,
+		&i.Payload,
+		&i.Status,
+		&i.Attempts,
+		&i.LastError,
+		&i.ProcessedAt,
+		&i.CreatedAt,
+	)
+	return i, err
+}
+
+const markWebhookCompleted = `-- name: MarkWebhookCompleted :exec
+UPDATE webhook_events
+SET status = 'completed', processed_at = now()
+WHERE id = $1 AND status = 'processing'
+`
+
+func (q *Queries) MarkWebhookCompleted(ctx context.Context, id uuid.UUID) error {
+	_, err := q.db.Exec(ctx, markWebhookCompleted, id)
+	return err
+}
+
+const markWebhookFailed = `-- name: MarkWebhookFailed :exec
+UPDATE webhook_events
+SET status = 'failed', last_error = $2, processed_at = now()
+WHERE id = $1 AND status = 'processing'
+`
+
+type MarkWebhookFailedParams struct {
+	ID        uuid.UUID
+	LastError pgtype.Text
+}
+
+func (q *Queries) MarkWebhookFailed(ctx context.Context, arg MarkWebhookFailedParams) error {
+	_, err := q.db.Exec(ctx, markWebhookFailed, arg.ID, arg.LastError)
 	return err
 }
