@@ -18,7 +18,8 @@ CREATE TABLE pay_ins (
     updated_at    TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 CREATE INDEX idx_pay_ins_user ON pay_ins(user_id, created_at DESC);
-CREATE INDEX idx_pay_ins_reference ON pay_ins(reference);
+-- reference uniqueness is enforced by the UNIQUE constraint above;
+-- no separate idx_pay_ins_reference index is needed.
 
 -- Webhook event processing state for reliable retry.
 ALTER TABLE webhook_events
@@ -30,3 +31,13 @@ ALTER TABLE webhook_events
     ADD COLUMN last_error TEXT;
 CREATE INDEX idx_webhook_events_status ON webhook_events(status);
 CREATE INDEX idx_webhook_events_provider_event ON webhook_events(provider, event_id);
+
+-- Backfill historical events based on whether they were previously processed.
+-- Events with processed_at set were acknowledged; others failed and stay retryable.
+UPDATE webhook_events
+SET status = 'completed', processed_at = COALESCE(processed_at, created_at)
+WHERE processed_at IS NOT NULL;
+
+UPDATE webhook_events
+SET status = 'failed', last_error = 'pre-migration failure', processed_at = COALESCE(processed_at, created_at)
+WHERE processed_at IS NULL;
