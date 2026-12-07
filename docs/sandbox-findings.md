@@ -21,3 +21,12 @@ signed test webhook sent by us.
 ## Paystack: webhook signature
 Events are signed with HMAC-SHA512 over the raw request body, sent in the
 `x-paystack-signature` header.
+
+## Paystack: webhook reliability
+- Pay-ins create a pending `pay_ins` record before calling Paystack, so webhooks
+  are validated against our own record, not webhook-supplied values.
+- Webhook events follow `received → processing → completed/failed/exhausted` with
+  atomic claiming and a max of `MaxWebhookAttempts` (3) retries before exhaustion.
+- Test transfers always succeed in the sandbox; failed/reversed paths are covered
+  by integration tests with signed test webhooks.
+

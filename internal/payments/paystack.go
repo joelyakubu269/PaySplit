@@ -76,10 +76,10 @@ func (c *Client) VerifyTransaction(ctx context.Context, reference string) (Trans
 
 // VerifiedPayIn is the result of verifying a pay-in with Paystack.
 type VerifiedPayIn struct {
-	Reference string
-	AmountKobo  int64
-	Currency    string
-	Status      string
+	Reference  string
+	AmountKobo int64
+	Currency   string
+	Status     string
 }
 
 // VerifyPayIn confirms a pay-in's status with Paystack and returns the verified

@@ -3,6 +3,7 @@ package payments
 import (
 	"testing"
 )
+
 func TestIsDefinitivePaystackError(t *testing.T) {
 	tests := []struct {
 		name string
