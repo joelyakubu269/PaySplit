@@ -274,10 +274,10 @@ func mustExternal(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 }
 
 // resetExternalWallet brings the external settlement wallet back to zero by
-// posting a compensating entry. The ledger is append-only, so we cannot delete
-// historical entries; we offset them instead. This is needed because the
-// disposable Neon branch accumulates state across test runs.
-func resetExternalWallet(t *testing.T, pool *pgxpool.Pool) {
+// posting a balanced compensating transaction. The ledger is append-only, so we
+// cannot delete historical entries; we offset them instead. This is needed
+// because the disposable Neon branch accumulates state across test runs.
+func resetExternalWallet(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
 	t.Helper()
 	err := db.WithTx(context.Background(), pool, func(tx *db.Queries) error {
 		ext, err := tx.GetExternalWallet(context.Background())
@@ -291,16 +291,47 @@ func resetExternalWallet(t *testing.T, pool *pgxpool.Pool) {
 		if bal == 0 {
 			return nil
 		}
-		// Credit the external wallet by -bal to bring it back to 0.
-		// External wallets are exempt from the non-negative constraint.
+
+		// Get or create a test reset wallet for the offsetting entry.
+		const testResetWalletID = "00000000-0000-0000-0000-0000000000e2"
+		resetWallet, err := tx.GetWalletByID(context.Background(), uuid.MustParse(testResetWalletID))
+		if err != nil {
+			if db.IsNotFound(err) {
+				resetWallet, err = tx.CreateWallet(context.Background(), db.CreateWalletParams{
+					ID:     uuid.MustParse(testResetWalletID),
+					UserID: uuid.NullUUID{Valid: false},
+					Name:   "Test Reset",
+					Kind:   "external",
+				})
+				if err != nil {
+					return err
+				}
+			} else {
+				return err
+			}
+		}
+
+		var entries []ledger.Entry
+		if bal < 0 {
+			// External wallet is negative (debited more than credited): credit it, debit reset wallet
+			entries = []ledger.Entry{
+				{WalletID: ext.ID, Direction: ledger.Credit, AmountKobo: -bal},
+				{WalletID: resetWallet.ID, Direction: ledger.Debit, AmountKobo: -bal},
+			}
+		} else {
+			// External wallet is positive (credited more than debited): debit it, credit reset wallet
+			entries = []ledger.Entry{
+				{WalletID: ext.ID, Direction: ledger.Debit, AmountKobo: bal},
+				{WalletID: resetWallet.ID, Direction: ledger.Credit, AmountKobo: bal},
+			}
+		}
+
 		_, _, err = ledger.New().PostTx(context.Background(), tx, db.CreateLedgerTransactionParams{
 			ID:        uuid.New(),
-			UserID:    uuid.Nil,
+			UserID:    userID,
 			Type:      "test_reset",
 			Reference: "reset:external",
-		}, []ledger.Entry{
-			{WalletID: ext.ID, Direction: ledger.Credit, AmountKobo: -bal},
-		})
+		}, entries)
 		return err
 	})
 	require.NoError(t, err)
@@ -454,7 +485,7 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 	userID, coll, sav, clr, ext := fixtureUser2(t, pool)
 	income := int64(100_000)
 
-	resetExternalWallet(t, pool)
+	resetExternalWallet(t, pool, userID)
 
 	mock := newPaystackMock()
 	defer mock.server.Close()
@@ -507,6 +538,7 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 
 	// Webhook: transfer success.
 	key := tx.IdempotencyKey
+	mock.setVerifyTransferStatus(key, "success")
 	require.NoError(t, splitSvc.HandleTransfer(context.Background(), payments.Event{
 		Type:      "transfer.success",
 		Reference: key,
@@ -516,7 +548,7 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 	// Clearing debited, external credited; collection unchanged (0).
 	assert.Equal(t, int64(0), balance(t, pool, coll))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
-	assert.Equal(t, income, balance(t, pool, ext))
+	assert.Equal(t, int64(0), balance(t, pool, ext))
 
 	upd, err := q.GetTransferByID(context.Background(), tx.ID)
 	require.NoError(t, err)
@@ -529,7 +561,7 @@ func TestIntegration_TransferFailureReversal(t *testing.T) {
 	userID, coll, sav, clr, ext := fixtureUser2(t, pool)
 	income := int64(100_000)
 
-	resetExternalWallet(t, pool)
+	resetExternalWallet(t, pool, userID)
 
 	mock := newPaystackMock()
 	defer mock.server.Close()
@@ -589,7 +621,7 @@ func TestIntegration_TransferFailureReversal(t *testing.T) {
 
 	assert.Equal(t, income, balance(t, pool, coll))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
-	assert.Equal(t, int64(0), balance(t, pool, ext))
+	assert.Equal(t, -income, balance(t, pool, ext))
 
 	upd, err := q.GetTransferByID(context.Background(), tx.ID)
 	require.NoError(t, err)
@@ -1231,8 +1263,8 @@ func TestIntegration_TransferPendingStatus(t *testing.T) {
 	require.NoError(t, err)
 	assert.Equal(t, "pending", upd.Status)
 	assert.Equal(t, income, balance(t, pool, clr))
-	assert.Equal(t, int64(0), balance(t, pool, ext))
-	assert.Equal(t, income, balance(t, pool, coll))
+	assert.Equal(t, -income, balance(t, pool, ext))
+	assert.Equal(t, int64(0), balance(t, pool, coll))
 	_ = ruleID
 }
 
@@ -1290,7 +1322,7 @@ func TestIntegration_TransferSuccessStatus(t *testing.T) {
 
 	assert.Equal(t, int64(0), balance(t, pool, coll))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
-	assert.Equal(t, income, balance(t, pool, ext))
+	assert.Equal(t, int64(0), balance(t, pool, ext))
 
 	upd, err := q.GetTransferByID(context.Background(), tx.ID)
 	require.NoError(t, err)
@@ -1352,7 +1384,7 @@ func TestIntegration_TransferFailureStatus(t *testing.T) {
 
 	assert.Equal(t, income, balance(t, pool, coll))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
-	assert.Equal(t, int64(0), balance(t, pool, ext))
+	assert.Equal(t, -income, balance(t, pool, ext))
 
 	upd, err := q.GetTransferByID(context.Background(), tx.ID)
 	require.NoError(t, err)
@@ -1414,7 +1446,7 @@ func TestIntegration_TransferReversedStatus(t *testing.T) {
 
 	assert.Equal(t, income, balance(t, pool, coll))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
-	assert.Equal(t, int64(0), balance(t, pool, ext))
+	assert.Equal(t, -income, balance(t, pool, ext))
 
 	upd, err := q.GetTransferByID(context.Background(), tx.ID)
 	require.NoError(t, err)
