@@ -16,6 +16,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/db"
 )
 
@@ -46,11 +47,18 @@ type Service struct{}
 // New returns a ledger service.
 func New() *Service { return &Service{} }
 
-// Post writes tx and its entries inside the caller's transaction. reference is
+// PostTx writes tx and its entries inside the caller's transaction. reference is
 // the deterministic idempotency key: if a transaction with that reference already
 // exists, Post returns it and created=false without inserting anything (ADR-003).
-func (s *Service) Post(ctx context.Context, q *db.Queries, tx db.CreateLedgerTransactionParams, entries []Entry) (db.LedgerTransaction, bool, error) {
+func (s *Service) PostTx(ctx context.Context, q *db.Queries, tx db.CreateLedgerTransactionParams, entries []Entry) (db.LedgerTransaction, bool, error) {
 	if err := validate(entries); err != nil {
+		return db.LedgerTransaction{}, false, err
+	}
+	ids := make([]uuid.UUID, 0, len(entries))
+	for _, e := range entries {
+		ids = append(ids, e.WalletID)
+	}
+	if err := q.LockWallets(ctx, ids); err != nil {
 		return db.LedgerTransaction{}, false, err
 	}
 
@@ -84,6 +92,26 @@ func (s *Service) Post(ctx context.Context, q *db.Queries, tx db.CreateLedgerTra
 		}
 	}
 	return created, true, nil
+}
+
+// Post begins, commits and rolls back its own transaction for a standalone posting.
+// Use PostTx when the posting must share a transaction with other writes.
+func (s *Service) Post(ctx context.Context, pool *pgxpool.Pool, tx db.CreateLedgerTransactionParams, entries []Entry) (db.LedgerTransaction, bool, error) {
+	var created db.LedgerTransaction
+	var wasCreated bool
+	err := db.WithTx(ctx, pool, func(q *db.Queries) error {
+		c, createdFlag, err := s.PostTx(ctx, q, tx, entries)
+		if err != nil {
+			return err
+		}
+		created = c
+		wasCreated = createdFlag
+		return nil
+	})
+	if err != nil {
+		return db.LedgerTransaction{}, false, err
+	}
+	return created, wasCreated, nil
 }
 
 // Balance returns a wallet's current balance in kobo: credits minus debits.

@@ -50,7 +50,7 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 	// Phase 1: record the pay-in and the allocation in one transaction.
 	err = db.WithTx(ctx, s.pool, func(tx *db.Queries) error {
 		// Money is always recorded, even if a cycle for this period already ran.
-		if _, _, err := s.ledger.Post(ctx, tx, db.CreateLedgerTransactionParams{
+		if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 			ID: uuid.New(), UserID: userID, Type: "pay_in",
 			Reference: ev.Reference, Note: ledger.Note("salary pay-in"),
 		}, []ledger.Entry{
@@ -124,7 +124,7 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 		}
 		if allocated > 0 {
 			entries = append(entries, ledger.Entry{WalletID: collection.ID, Direction: ledger.Debit, AmountKobo: allocated})
-			if _, _, err := s.ledger.Post(ctx, tx, db.CreateLedgerTransactionParams{
+			if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 				ID: uuid.New(), UserID: userID, Type: "allocation",
 				Reference: "alloc:" + jobID.String(), Note: ledger.Note("salary split"),
 			}, entries); err != nil {
@@ -181,7 +181,7 @@ func (s *Service) HandleTransfer(ctx context.Context, ev payments.Event) error {
 			if _, err := tx.MarkTransferSuccess(ctx, db.MarkTransferSuccessParams{ID: transfer.ID, ProviderCode: pgtype.Text{String: ev.String("transfer_code"), Valid: true}}); err != nil {
 				return err
 			}
-			if _, _, err := s.ledger.Post(ctx, tx, db.CreateLedgerTransactionParams{
+			if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 				ID: uuid.New(), UserID: transfer.UserID, Type: "settlement",
 				Reference: "settle:" + transfer.ID.String(),
 			}, []ledger.Entry{
@@ -195,7 +195,7 @@ func (s *Service) HandleTransfer(ctx context.Context, ev payments.Event) error {
 			if _, err := tx.MarkTransferFailed(ctx, db.MarkTransferFailedParams{ID: transfer.ID, FailureReason: pgtype.Text{String: ev.String("reason"), Valid: true}}); err != nil {
 				return err
 			}
-			if _, _, err := s.ledger.Post(ctx, tx, db.CreateLedgerTransactionParams{
+			if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 				ID: uuid.New(), UserID: transfer.UserID, Type: "reversal",
 				Reference: "reverse:" + transfer.ID.String(),
 			}, []ledger.Entry{
