@@ -46,18 +46,25 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 	}
 
 	jobID := uuid.New()
+	var alreadyProcessed bool
 
 	// Phase 1: record the pay-in and the allocation in one transaction.
 	err = db.WithTx(ctx, s.pool, func(tx *db.Queries) error {
 		// Money is always recorded, even if a cycle for this period already ran.
-		if _, _, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
+		_, created, err := s.ledger.PostTx(ctx, tx, db.CreateLedgerTransactionParams{
 			ID: uuid.New(), UserID: userID, Type: "pay_in",
 			Reference: ev.Reference, Note: ledger.Note("salary pay-in"),
 		}, []ledger.Entry{
 			{WalletID: external.ID, Direction: ledger.Debit, AmountKobo: income},
 			{WalletID: collection.ID, Direction: ledger.Credit, AmountKobo: income},
-		}); err != nil {
+		})
+		if err != nil {
 			return err
+		}
+		if !created {
+			// Pay-in already processed by reference: idempotent no-op (ADR-003).
+			alreadyProcessed = true
+			return nil
 		}
 
 		// One split per user per period (ADR-003). A repeat is a no-op.
@@ -139,6 +146,9 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 	})
 	if err != nil {
 		return err
+	}
+	if alreadyProcessed {
+		return nil
 	}
 
 	// Phase 2: send the queued transfers outside any transaction (ADR-005).

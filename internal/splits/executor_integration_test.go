@@ -136,6 +136,12 @@ func fixtureUser2(t *testing.T, pool *pgxpool.Pool) (userID, coll, sav, clr, ext
 	return
 }
 
+func verifyKYC(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID) {
+	t.Helper()
+	_, err := pool.Exec(context.Background(), "UPDATE users SET kyc_status = 'verified' WHERE id = $1", userID)
+	require.NoError(t, err)
+}
+
 func mustWallet(t *testing.T, pool *pgxpool.Pool, userID uuid.UUID, kind string) uuid.UUID {
 	t.Helper()
 	q := db.New(pool)
@@ -239,6 +245,8 @@ func TestIntegration_PayInSplitToBeneficiary(t *testing.T) {
 
 	ruleID := makeRule(t, pool, userID, "percent", 0, 10000, beneficiary.ID, "beneficiary")
 
+	verifyKYC(t, pool, userID)
+
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), payments.Event{
@@ -288,6 +296,8 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 	})
 	require.NoError(t, err)
 	makeRule(t, pool, userID, "percent", 0, 10000, beneficiary.ID, "beneficiary")
+
+	verifyKYC(t, pool, userID)
 
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
@@ -346,6 +356,8 @@ func TestIntegration_TransferFailureReversal(t *testing.T) {
 	})
 	require.NoError(t, err)
 	makeRule(t, pool, userID, "percent", 0, 10000, beneficiary.ID, "beneficiary")
+
+	verifyKYC(t, pool, userID)
 
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
@@ -443,10 +455,22 @@ func TestIntegration_ConcurrentPayInSameReference(t *testing.T) {
 	}
 	wg.Wait()
 
-	// Exactly one concurrent pay-in should fully succeed; others are idempotent no-ops.
-	assert.Equal(t, 1, successes)
+	// All 5 concurrent calls succeed: one creates the pay-in, the rest are
+	// idempotent no-ops (ADR-003). Only one ledger transaction must exist.
+	assert.Equal(t, 5, successes)
 	assert.Equal(t, income, balance(t, pool, sav))
 	assert.Equal(t, int64(0), balance(t, pool, coll))
+
+	q := db.New(pool)
+	txs, err := q.GetLedgerTransactionsByUser(context.Background(), db.GetLedgerTransactionsByUserParams{UserID: userID, Limit: 10})
+	require.NoError(t, err)
+	count := 0
+	for _, t := range txs {
+		if t.Reference == ref {
+			count++
+		}
+	}
+	assert.Equal(t, 1, count, "exactly one pay-in ledger transaction must exist")
 	_ = clr
 	_ = ext
 }
