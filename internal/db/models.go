@@ -38,7 +38,6 @@ type KycVerification struct {
 	UserID         uuid.UUID
 	IDType         string
 	IDHash         string
-	IDEncrypted    []byte
 	IDLast4        string
 	Provider       string
 	ProviderRef    pgtype.Text
@@ -141,14 +140,15 @@ type Transfer struct {
 }
 
 type User struct {
-	ID           uuid.UUID
-	Email        string
-	PasswordHash string
-	FullName     string
-	KycStatus    string
-	KycTier      int16
-	CreatedAt    pgtype.Timestamptz
-	UpdatedAt    pgtype.Timestamptz
+	ID                uuid.UUID
+	Email             string
+	PasswordHash      string
+	FullName          string
+	KycStatus         string
+	KycTier           int16
+	ExpectedSalaryKobo int64
+	CreatedAt         pgtype.Timestamptz
+	UpdatedAt         pgtype.Timestamptz
 }
 
 type VirtualAccount struct {
@@ -164,7 +164,7 @@ type VirtualAccount struct {
 
 type Wallet struct {
 	ID        uuid.UUID
-	UserID    uuid.UUID
+	UserID    uuid.NullUUID
 	Name      string
 	Kind      string
 	CreatedAt pgtype.Timestamptz

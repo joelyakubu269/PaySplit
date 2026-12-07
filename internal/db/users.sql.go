@@ -14,7 +14,7 @@ import (
 const createUser = `-- name: CreateUser :one
 INSERT INTO users (id, email, password_hash, full_name)
 VALUES ($1, $2, $3, $4)
-RETURNING id, email, password_hash, full_name, kyc_status, kyc_tier, created_at, updated_at
+RETURNING id, email, password_hash, full_name, kyc_status, kyc_tier, expected_salary_kobo, created_at, updated_at
 `
 
 type CreateUserParams struct {
@@ -39,6 +39,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 		&i.FullName,
 		&i.KycStatus,
 		&i.KycTier,
+		&i.ExpectedSalaryKobo,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -46,7 +47,7 @@ func (q *Queries) CreateUser(ctx context.Context, arg CreateUserParams) (User, e
 }
 
 const getUserByEmail = `-- name: GetUserByEmail :one
-SELECT id, email, password_hash, full_name, kyc_status, kyc_tier, created_at, updated_at FROM users WHERE email = $1
+SELECT id, email, password_hash, full_name, kyc_status, kyc_tier, expected_salary_kobo, created_at, updated_at FROM users WHERE email = $1
 `
 
 func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error) {
@@ -59,6 +60,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 		&i.FullName,
 		&i.KycStatus,
 		&i.KycTier,
+		&i.ExpectedSalaryKobo,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
@@ -66,7 +68,7 @@ func (q *Queries) GetUserByEmail(ctx context.Context, email string) (User, error
 }
 
 const getUserByID = `-- name: GetUserByID :one
-SELECT id, email, password_hash, full_name, kyc_status, kyc_tier, created_at, updated_at FROM users WHERE id = $1
+SELECT id, email, password_hash, full_name, kyc_status, kyc_tier, expected_salary_kobo, created_at, updated_at FROM users WHERE id = $1
 `
 
 func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
@@ -79,8 +81,82 @@ func (q *Queries) GetUserByID(ctx context.Context, id uuid.UUID) (User, error) {
 		&i.FullName,
 		&i.KycStatus,
 		&i.KycTier,
+		&i.ExpectedSalaryKobo,
 		&i.CreatedAt,
 		&i.UpdatedAt,
 	)
 	return i, err
+}
+
+const setExpectedSalary = `-- name: SetExpectedSalary :one
+UPDATE users
+SET expected_salary_kobo = $2, updated_at = now()
+WHERE id = $1
+RETURNING id, email, password_hash, full_name, kyc_status, kyc_tier, expected_salary_kobo, created_at, updated_at
+`
+
+type SetExpectedSalaryParams struct {
+	ID                 uuid.UUID
+	ExpectedSalaryKobo int64
+}
+
+func (q *Queries) SetExpectedSalary(ctx context.Context, arg SetExpectedSalaryParams) (User, error) {
+	row := q.db.QueryRow(ctx, setExpectedSalary, arg.ID, arg.ExpectedSalaryKobo)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.KycStatus,
+		&i.KycTier,
+		&i.ExpectedSalaryKobo,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const setKYCStatus = `-- name: SetUserKYC :one
+UPDATE users
+SET kyc_status = $2, kyc_tier = $3, updated_at = now()
+WHERE id = $1
+RETURNING id, email, password_hash, full_name, kyc_status, kyc_tier, expected_salary_kobo, created_at, updated_at
+`
+
+type SetUserKYCParams struct {
+	ID       uuid.UUID
+	KycStatus string
+	KycTier  int16
+}
+
+func (q *Queries) SetUserKYC(ctx context.Context, arg SetUserKYCParams) (User, error) {
+	row := q.db.QueryRow(ctx, setKYCStatus, arg.ID, arg.KycStatus, arg.KycTier)
+	var i User
+	err := row.Scan(
+		&i.ID,
+		&i.Email,
+		&i.PasswordHash,
+		&i.FullName,
+		&i.KycStatus,
+		&i.KycTier,
+		&i.ExpectedSalaryKobo,
+		&i.CreatedAt,
+		&i.UpdatedAt,
+	)
+	return i, err
+}
+
+const setPasswordHash = `-- name: SetPasswordHash :exec
+UPDATE users SET password_hash = $2, updated_at = now() WHERE id = $1
+`
+
+type SetPasswordHashParams struct {
+	ID           uuid.UUID
+	PasswordHash string
+}
+
+func (q *Queries) SetPasswordHash(ctx context.Context, arg SetPasswordHashParams) error {
+	_, err := q.db.Exec(ctx, setPasswordHash, arg.ID, arg.PasswordHash)
+	return err
 }
