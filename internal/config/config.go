@@ -69,6 +69,14 @@ func Load() (Config, error) {
 	if cfg.JWTSecret == "" {
 		return Config{}, fmt.Errorf("JWT_SECRET is required")
 	}
+	if len(cfg.JWTSecret) < 32 {
+		return Config{}, fmt.Errorf("JWT_SECRET is too short (minimum 32 characters)")
+	}
+	for _, weak := range []string{"change-me-to-a-long-random-string", "change-me", "secret", "password", "jwt-secret"} {
+		if strings.EqualFold(cfg.JWTSecret, weak) {
+			return Config{}, fmt.Errorf("JWT_SECRET is insecure/default")
+		}
+	}
 	if cfg.IsProduction() && cfg.Env == "" {
 		return Config{}, fmt.Errorf("PAYSPLIT_ENV must be set in production")
 	}
