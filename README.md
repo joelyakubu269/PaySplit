@@ -212,6 +212,8 @@ Base URL: `https://paysplit-fslv.onrender.com` (production) or `http://localhost
 
 Full specification: `openapi.yaml` or `docs/openapi.yaml`
 
+**Demo video**: [3–5 minute end-to-end walkthrough](https://drive.google.com/file/d/1wlTYMDmqfl5sZo-pZKf7GAiDaQhJ35Ts/view?usp=sharing)
+
 | Group | Endpoints |
 |-------|-----------|
 | **Health** | `GET /health` |
