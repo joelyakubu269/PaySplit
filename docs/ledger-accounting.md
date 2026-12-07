@@ -40,3 +40,9 @@ Overdraft protection applies only to collection, savings, clearing. External is 
 - Verified `success` → settlement: debit clearing, credit external.
 - Verified `failed` or `reversed` → reversal: debit clearing, credit collection.
 - Verified `pending` or unknown → transfer left unchanged; no ledger entry posted.
+
+## PayStack reference idempotency limitation
+- Each `InitializePayIn` call generates a unique reference (`payin:<userID>:<uuid>`). References are never reused locally.
+- PayStack-side idempotency on reference reuse is **not guaranteed**. A network retry that resubmits the same reference may create a duplicate PayStack transaction.
+- Idempotency is enforced locally: the `pay_ins.reference` UNIQUE constraint prevents duplicate local records, and webhook deduplication on `(provider, event_id)` prevents duplicate webhook processing.
+- On ambiguous initialization failure (network/timeout/5xx/429), the pending `pay_ins` record is preserved. Recovery must call `VerifyPayIn` against the reference before retrying, to avoid double-charging.
