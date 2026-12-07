@@ -115,14 +115,14 @@ paths:
   /v1/kyc/submit:
     post:
       tags: [KYC]
-      summary: Submit BVN/NIN for verification
+      summary: Verify BVN/NIN against the Nigerian registry (Didit)
       requestBody:
         required: true
         content:
           application/json:
             schema: { $ref: '#/components/schemas/KYCSubmit' }
       responses:
-        '202': { description: Pending }
+        '200': { description: 'Checked: status is verified, rejected, or pending (review)' }
         '409': { description: Already verified }
   /v1/kyc:
     get:
@@ -314,8 +314,8 @@ components:
       required: [id_type, id_number]
       properties:
         id_type: { type: string, enum: [BVN, NIN] }
-        id_number: { type: string }
-        selfie_image: { type: string, description: base64, optional }
+        id_number: { type: string, description: 'NIN (11 digits) or BVN (11 digits); never logged' }
+        selfie_image: { type: string, description: 'base64; required for BVN' }
         liveness_images:
           type: array
           items: { type: string }

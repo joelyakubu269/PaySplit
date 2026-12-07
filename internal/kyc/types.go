@@ -1,11 +1,12 @@
 // Package kyc performs identity verification through a provider-independent
-// interface (ADR-008). The concrete adapter here is Smile ID; another provider can
-// be swapped in without changing the service or handlers.
+// interface (ADR-008). The concrete adapter here is Didit (Nigerian NIN/BVN
+// database validation); another provider can be swapped in without changing the
+// service or handlers.
 package kyc
 
 import "context"
 
-// ID types accepted by the API. Smile ID uses these codes for Nigeria.
+// ID types accepted by the API.
 const (
 	IDTypeBVN = "BVN"
 	IDTypeNIN = "NIN"

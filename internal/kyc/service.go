@@ -9,11 +9,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/audit"
 	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/joelyakubu269/paysplit/internal/notify"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Errors surfaced to handlers.

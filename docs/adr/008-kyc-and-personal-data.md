@@ -45,11 +45,19 @@ only in environment variables, is at least 32 random bytes, and needs a rotation
 Upgrade path if required: argon2id with a fixed secret pepper, which is also
 deterministic but makes each guess expensive.
 
-## Amendment 2026-12-07: provider is Smile ID
+## Amendment 2026-12-07: provider is Didit (Nigerian NIN/BVN)
 The provider-independent `kyc.Verifier` interface is unchanged. The concrete
-adapter is Smile ID (v3 REST API: `POST /v3/token` for a JWT, then
-`/v3/enhanced_kyc` for ID-only checks or `/v3/biometric_kyc` with selfie +
-liveness frames; the verdict arrives asynchronously at `callback_url`). The
-provider name is stored per verification row so a future swap is a data change,
-not a schema change. The same data-minimisation rules apply: only an HMAC hash
-and the last four digits are stored, never the full number.
+adapter is Didit's standalone Database Validation API
+(`POST /v3/database-validation/`, header `x-api-key`, multipart/form-data):
+
+- NIN → service `nga_national_id` (required `first_name`, `last_name`, `national_id`).
+- BVN → service `nga_bank_verification_number` (required `bvn`, `selfie`).
+
+The response is synchronous: `database_validation.match_type` maps to
+`verified` (full_match), `rejected` (no_match), or `pending` review
+(partial_match / In Review). The provider name and `request_id` are stored per
+verification row so a future swap is a data change, not a schema change. The same
+data-minimisation rules apply: only an HMAC hash and the last four digits are
+stored, never the full number. **Sandbox keys return a fixed full match and are
+never billed — these are simulated, not genuine registry checks.** Disbursement to
+beneficiaries is blocked until `kyc_status = 'verified'`.

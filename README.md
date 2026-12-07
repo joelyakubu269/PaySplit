@@ -11,9 +11,9 @@ automatically across savings and beneficiaries according to user-defined rules.
 - Postman collection: _TODO_
 
 ## How it works
-A user registers and completes KYC (BVN/NIN via Smile ID). Each user gets a
-collection wallet; a Paystack test payment (or the sandbox endpoint) pays the
-salary in. When the signed `charge.success` webhook arrives, PaySplit credits the
+A user registers and completes KYC (BVN/NIN via Didit's Nigerian Database
+Validation API). Each user gets a collection wallet; a Paystack test payment (or
+the sandbox endpoint) pays the salary in. When the signed `charge.success` webhook arrives, PaySplit credits the
 collection wallet and runs the split engine over the user's active rules. Fixed
 and percentage allocations move to savings wallets or to a clearing wallet, and
 pending transfers are sent to beneficiaries; the provider's transfer webhook
@@ -41,7 +41,7 @@ Short summaries live in `docs/adr/`. Working conventions are in `docs/convention
 | 005 | Provider calls stay outside database transactions |
 | 006 | Split rule semantics |
 | 007 | Expected salary lives on the user |
-| 008 | KYC data minimisation (provider: Smile ID) |
+| 008 | KYC data minimisation (provider: Didit, NIN/BVN database validation) |
 | 009 | Collection account via Paystack test payment (sandbox fallback) |
 | 014 | Identifiers (UUIDs in Go, identity BIGINTs internally) |
 
@@ -81,8 +81,13 @@ go test ./...
 - Paystack dedicated virtual accounts are unavailable on an unactivated account
   (ADR-009), so pay-ins use a Paystack test payment and a real signed webhook.
   See `docs/sandbox-findings.md`.
-- The payment-link path and the Smile ID integration have not been run end to end
-  without live sandbox keys; the adapters target the documented v3 APIs.
+- The payment-link path and the Didit integration have not been run end to end
+  without live sandbox keys; the adapters target the documented v3 APIs. Sandbox
+  responses are simulated (a fixed full match) and are clearly marked as such.
+
+## Setup guide
+See `docs/setup.md` for creating the Didit / Paystack / Resend accounts and
+running the server locally.
 
 ## License
 MIT

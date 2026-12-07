@@ -64,7 +64,10 @@ func run() error {
 	paySvc := payments.New(pool, paystack)
 
 	var verifier kyc.Verifier
-	if cfg.KYCProvider == "didit" && cfg.DiditAPIKey != "" {
+	switch {
+	case cfg.KYCProvider == "mock":
+		verifier = kyc.NewMockVerifier(kyc.StatusVerified)
+	case cfg.KYCProvider == "didit" && cfg.DiditAPIKey != "":
 		verifier = kyc.NewDidit(cfg.DiditBaseURL, cfg.DiditAPIKey, cfg.DiditWebhookKey, strings.EqualFold(cfg.DiditEnv, "sandbox"))
 	}
 	kycSvc := kyc.New(pool, verifier, cfg.KYCWebhookKey, aud, notifier)
