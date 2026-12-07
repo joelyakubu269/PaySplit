@@ -1,8 +1,8 @@
 -- 000004: pay-in tracking and webhook reliability.
 --
 -- Pay-ins are now tracked in a pending record created at payment initiation.
--- Webhook events gain processing state so failed business logic can be retried
--- instead of being acknowledged as successful.
+-- Webhook events gain processing state with a retry limit so failed business
+-- logic can be retried up to maxWebhookAttempts times before exhaustion.
 
 -- Pending pay-in records created when a payment link is initialized.
 CREATE TABLE pay_ins (
@@ -23,7 +23,7 @@ CREATE INDEX idx_pay_ins_reference ON pay_ins(reference);
 -- Webhook event processing state for reliable retry.
 ALTER TABLE webhook_events
     ADD COLUMN status TEXT NOT NULL DEFAULT 'received'
-        CHECK (status IN ('received','processing','completed','failed'));
+        CHECK (status IN ('received','processing','completed','failed','exhausted'));
 ALTER TABLE webhook_events
     ADD COLUMN attempts INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE webhook_events

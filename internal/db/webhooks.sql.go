@@ -81,16 +81,17 @@ func (q *Queries) GetWebhookEvent(ctx context.Context, arg GetWebhookEventParams
 const claimWebhookEvent = `-- name: ClaimWebhookEvent :one
 UPDATE webhook_events
 SET status = 'processing', attempts = attempts + 1
-WHERE id = $1 AND status IN ('received', 'failed')
+WHERE id = $1 AND status IN ('received', 'failed') AND attempts < $2
 RETURNING id, provider, event_id, event_type, payload, status, attempts, last_error, processed_at, created_at
 `
 
 type ClaimWebhookEventParams struct {
-	ID uuid.UUID
+	ID          uuid.UUID
+	MaxAttempts int32
 }
 
-func (q *Queries) ClaimWebhookEvent(ctx context.Context, id uuid.UUID) (WebhookEvent, error) {
-	row := q.db.QueryRow(ctx, claimWebhookEvent, id)
+func (q *Queries) ClaimWebhookEvent(ctx context.Context, arg ClaimWebhookEventParams) (WebhookEvent, error) {
+	row := q.db.QueryRow(ctx, claimWebhookEvent, arg.ID, arg.MaxAttempts)
 	var i WebhookEvent
 	err := row.Scan(
 		&i.ID,
@@ -131,5 +132,21 @@ type MarkWebhookFailedParams struct {
 
 func (q *Queries) MarkWebhookFailed(ctx context.Context, arg MarkWebhookFailedParams) error {
 	_, err := q.db.Exec(ctx, markWebhookFailed, arg.ID, arg.LastError)
+	return err
+}
+
+const markWebhookExhausted = `-- name: MarkWebhookExhausted :exec
+UPDATE webhook_events
+SET status = 'exhausted', last_error = $2, processed_at = now()
+WHERE id = $1 AND status = 'processing'
+`
+
+type MarkWebhookExhaustedParams struct {
+	ID        uuid.UUID
+	LastError pgtype.Text
+}
+
+func (q *Queries) MarkWebhookExhausted(ctx context.Context, arg MarkWebhookExhaustedParams) error {
+	_, err := q.db.Exec(ctx, markWebhookExhausted, arg.ID, arg.LastError)
 	return err
 }

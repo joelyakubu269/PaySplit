@@ -10,7 +10,7 @@ FROM webhook_events WHERE provider = $1 AND event_id = $2;
 -- name: ClaimWebhookEvent :one
 UPDATE webhook_events
 SET status = 'processing', attempts = attempts + 1
-WHERE id = $1 AND status IN ('received', 'failed')
+WHERE id = $1 AND status IN ('received', 'failed') AND attempts < $2
 RETURNING *;
 
 -- name: MarkWebhookCompleted :exec
@@ -21,4 +21,9 @@ WHERE id = $1 AND status = 'processing';
 -- name: MarkWebhookFailed :exec
 UPDATE webhook_events
 SET status = 'failed', last_error = $2, processed_at = now()
+WHERE id = $1 AND status = 'processing';
+
+-- name: MarkWebhookExhausted :exec
+UPDATE webhook_events
+SET status = 'exhausted', last_error = $2, processed_at = now()
 WHERE id = $1 AND status = 'processing';

@@ -6,12 +6,17 @@ import (
 	"errors"
 	"io"
 	"net/http"
+	"strings"
 
 	"github.com/google/uuid"
 	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/db"
 )
+
+// MaxWebhookAttempts is the maximum number of times a failed webhook event
+// can be reclaimed and retried before it is moved to the exhausted state.
+const MaxWebhookAttempts = 3
 
 // Event is a normalised provider webhook.
 type Event struct {
@@ -100,14 +105,35 @@ func (s *Service) ParseEvent(raw []byte) (Event, error) {
 	return Event{Type: body.Event, Reference: ref, Data: body.Data}, nil
 }
 
-// InitializePayIn creates a Paystack payment link for a user's salary and
-// records a pending pay-in so the webhook can verify against our own record.
+// isDefinitivePaystackError reports whether a Paystack error is a definitive
+// failure (4xx client errors, excluding 429) rather than an ambiguous
+// network/timeout/5xx error that may succeed on retry.
+func isDefinitivePaystackError(err error) bool {
+	if err == nil {
+		return false
+	}
+	msg := err.Error()
+	// 4xx client errors are definitive; 429 (rate limit) is ambiguous.
+	if strings.Contains(msg, "paystack status 4") && !strings.Contains(msg, "paystack status 429") {
+		return true
+	}
+	return false
+}
+
+// InitializePayIn creates a pending pay_ins record before calling Paystack,
+// then requests a payment link. The pending record is the source of truth for
+// webhook verification; the webhook amount/currency/reference are validated
+// against it, not against webhook-supplied values.
+//
+// On a definitive Paystack failure (4xx), the pay_ins record is marked failed.
+// On an ambiguous failure (network, timeout, 5xx, 429), the pay_ins record is
+// left pending so it can be recovered: verify the reference with Paystack
+// before retrying, then either complete or fail the record accordingly.
+// The local payment record is never deleted.
 func (s *Service) InitializePayIn(ctx context.Context, email string, userID uuid.UUID, amountKobo int64, callbackURL string) (InitializedTransaction, error) {
 	reference := "payin:" + userID.String() + ":" + uuid.NewString()
-	init, err := s.client.InitializeTransaction(ctx, email, amountKobo, reference, callbackURL)
-	if err != nil {
-		return InitializedTransaction{}, err
-	}
+
+	// Create the pending pay_ins record BEFORE calling Paystack.
 	q := db.New(s.pool)
 	if _, err := q.CreatePayIn(ctx, db.CreatePayInParams{
 		ID:         uuid.New(),
@@ -120,6 +146,21 @@ func (s *Service) InitializePayIn(ctx context.Context, email string, userID uuid
 	}); err != nil {
 		return InitializedTransaction{}, err
 	}
+
+	// Call Paystack with our locally-generated reference.
+	init, err := s.client.InitializeTransaction(ctx, email, amountKobo, reference, callbackURL)
+	if err != nil {
+		if isDefinitivePaystackError(err) {
+			// Definitive failure: record the failure and do not retry blindly.
+			_ = q.MarkPayInFailed(ctx, reference)
+			return InitializedTransaction{}, err
+		}
+		// Ambiguous failure (network, timeout, 5xx, 429): leave pay_ins as
+		// pending so it can be recovered. The caller should verify the
+		// reference with Paystack (transaction/verify) before retrying.
+		return InitializedTransaction{}, err
+	}
+
 	return init, nil
 }
 
@@ -147,7 +188,8 @@ func (s *Service) VerifyPayIn(ctx context.Context, reference string) (*VerifiedP
 // It is concurrency-safe: simultaneous deliveries of the same event use an
 // atomic claim so only one processes it. A business-processing failure is
 // reported with HTTP 500 so Paystack retries; the event is marked failed and
-// can be retried on the next delivery. Completed events are never reprocessed.
+// can be retried up to MaxWebhookAttempts times before exhaustion. Completed
+// and exhausted events are never reprocessed.
 func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	raw, err := io.ReadAll(io.LimitReader(r.Body, 1<<20))
 	if err != nil {
@@ -187,18 +229,33 @@ func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 
-	// Never reprocess a completed event.
-	if event.Status == "completed" {
+	// Terminal states are never reprocessed.
+	if event.Status == "completed" || event.Status == "exhausted" {
 		respondOK(w)
 		return
 	}
 
 	// Atomically claim the event for processing. Only one delivery can
-	// transition from 'received'/'failed' to 'processing'.
-	event, claimErr := q.ClaimWebhookEvent(r.Context(), event.ID)
+	// transition from 'received'/'failed' to 'processing', and only while
+	// attempts remain below MaxWebhookAttempts.
+	event, claimErr := q.ClaimWebhookEvent(r.Context(), db.ClaimWebhookEventParams{
+		ID:          event.ID,
+		MaxAttempts: MaxWebhookAttempts,
+	})
 	if claimErr != nil {
 		if db.IsNotFound(claimErr) {
-			// Another delivery already claimed it; let them handle it.
+			// Either another delivery claimed it, or the event is at/exhausted
+			// the retry limit and cannot be reclaimed. Fetch to distinguish.
+			ev2, getErr2 := q.GetWebhookEvent(r.Context(), db.GetWebhookEventParams{Provider: "paystack", EventID: eventID})
+			if getErr2 != nil {
+				respondError(w, http.StatusInternalServerError, "internal_error", "could not look up event")
+				return
+			}
+			if ev2.Status == "exhausted" {
+				respondOK(w)
+				return
+			}
+			// Another delivery owns it; let them handle it.
 			respondOK(w)
 			return
 		}
@@ -218,10 +275,19 @@ func (s *Service) HandleWebhook(w http.ResponseWriter, r *http.Request) {
 	}
 
 	if processErr != nil {
-		_ = q.MarkWebhookFailed(r.Context(), db.MarkWebhookFailedParams{
-			ID:        event.ID,
-			LastError: pgtype.Text{String: processErr.Error(), Valid: true},
-		})
+		// If we've reached the retry limit, mark the event exhausted (terminal)
+		// instead of failed, so it is not retried indefinitely.
+		if event.Attempts >= MaxWebhookAttempts {
+			_ = q.MarkWebhookExhausted(r.Context(), db.MarkWebhookExhaustedParams{
+				ID:        event.ID,
+				LastError: pgtype.Text{String: processErr.Error(), Valid: true},
+			})
+		} else {
+			_ = q.MarkWebhookFailed(r.Context(), db.MarkWebhookFailedParams{
+				ID:        event.ID,
+				LastError: pgtype.Text{String: processErr.Error(), Valid: true},
+			})
+		}
 		respondError(w, http.StatusInternalServerError, "processing_failed", processErr.Error())
 		return
 	}
