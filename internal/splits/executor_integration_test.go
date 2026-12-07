@@ -120,11 +120,21 @@ func (m *paystackMock) handler(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(m.initializeStatus)
 		w.Header().Set("Content-Type", "application/json")
 		if m.initializeStatus >= 200 && m.initializeStatus < 300 {
+			var body struct {
+				Reference string `json:"reference"`
+			}
+			_ = json.NewDecoder(r.Body).Decode(&body)
+			ref := body.Reference
+			if ref == "" {
+				ref = "payin-ref-" + uuid.NewString()[:8]
+			}
 			_ = json.NewEncoder(w).Encode(map[string]any{
+				"status":  true,
+				"message": "Authorization URL created",
 				"data": map[string]any{
 					"authorization_url": "https://checkout.paystack.com/" + uuid.NewString()[:8],
 					"access_code":       "AC_" + uuid.NewString()[:8],
-					"reference":         r.URL.Query().Get("reference"),
+					"reference":         ref,
 				},
 			})
 		} else {
@@ -263,6 +273,39 @@ func mustExternal(t *testing.T, pool *pgxpool.Pool) uuid.UUID {
 	return w.ID
 }
 
+// resetExternalWallet brings the external settlement wallet back to zero by
+// posting a compensating entry. The ledger is append-only, so we cannot delete
+// historical entries; we offset them instead. This is needed because the
+// disposable Neon branch accumulates state across test runs.
+func resetExternalWallet(t *testing.T, pool *pgxpool.Pool) {
+	t.Helper()
+	err := db.WithTx(context.Background(), pool, func(tx *db.Queries) error {
+		ext, err := tx.GetExternalWallet(context.Background())
+		if err != nil {
+			return err
+		}
+		bal, err := ledger.New().Balance(context.Background(), tx, ext.ID)
+		if err != nil {
+			return err
+		}
+		if bal == 0 {
+			return nil
+		}
+		// Credit the external wallet by -bal to bring it back to 0.
+		// External wallets are exempt from the non-negative constraint.
+		_, _, err = ledger.New().PostTx(context.Background(), tx, db.CreateLedgerTransactionParams{
+			ID:        uuid.New(),
+			UserID:    uuid.Nil,
+			Type:      "test_reset",
+			Reference: "reset:external",
+		}, []ledger.Entry{
+			{WalletID: ext.ID, Direction: ledger.Credit, AmountKobo: -bal},
+		})
+		return err
+	})
+	require.NoError(t, err)
+}
+
 func balance(t *testing.T, pool *pgxpool.Pool, walletID uuid.UUID) int64 {
 	t.Helper()
 	bal, err := ledger.New().Balance(context.Background(), db.New(pool), walletID)
@@ -306,7 +349,18 @@ func TestIntegration_PayInSplitToSavings(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), &payments.Service{}, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
-	err := splitSvc.HandlePayIn(context.Background(), payments.Event{
+	q := db.New(pool)
+	_, err := q.CreatePayIn(ctx(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "sandbox",
+	})
+	require.NoError(t, err)
+	err = splitSvc.HandlePayIn(context.Background(), payments.Event{
 		Type:      "charge.success",
 		Reference: ref,
 		Data:      map[string]any{"reference": ref, "amount": income},
@@ -317,7 +371,7 @@ func TestIntegration_PayInSplitToSavings(t *testing.T) {
 	assert.Equal(t, income, balance(t, pool, sav))
 	assert.Equal(t, int64(0), balance(t, pool, clr))
 
-	q := db.New(pool)
+	q = db.New(pool)
 	job, err := q.GetPayCycleJobByUserPeriod(context.Background(), db.GetPayCycleJobByUserPeriodParams{
 		UserID:      userID,
 		CyclePeriod: cyclePeriod(time.Now()),
@@ -354,6 +408,19 @@ func TestIntegration_PayInSplitToBeneficiary(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err = q.CreatePayIn(context.Background(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "paystack",
+	})
+	require.NoError(t, err)
+	mock.setVerifyAmount(ref, income)
+	mock.setVerifyCurrency(ref, "NGN")
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), payments.Event{
 		Type:      "charge.success",
 		Reference: ref,
@@ -366,7 +433,7 @@ func TestIntegration_PayInSplitToBeneficiary(t *testing.T) {
 	assert.Equal(t, income, balance(t, pool, clr))
 
 	// A pending transfer was queued.
-	q := db.New(pool)
+	q = db.New(pool)
 	job, err := q.GetPayCycleJobByUserPeriod(context.Background(), db.GetPayCycleJobByUserPeriodParams{
 		UserID:      userID,
 		CyclePeriod: cyclePeriod(time.Now()),
@@ -387,6 +454,8 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 	userID, coll, sav, clr, ext := fixtureUser2(t, pool)
 	income := int64(100_000)
 
+	resetExternalWallet(t, pool)
+
 	mock := newPaystackMock()
 	defer mock.server.Close()
 	payClient := payments.NewClient(mock.baseURL(), "test-secret")
@@ -406,13 +475,26 @@ func TestIntegration_TransferSuccessSettlement(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err = q.CreatePayIn(context.Background(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "paystack",
+	})
+	require.NoError(t, err)
+	mock.setVerifyAmount(ref, income)
+	mock.setVerifyCurrency(ref, "NGN")
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), payments.Event{
 		Type:      "charge.success",
 		Reference: ref,
 		Data:      map[string]any{"reference": ref, "amount": income},
 	}))
 
-	q := db.New(pool)
+	q = db.New(pool)
 	job, err := q.GetPayCycleJobByUserPeriod(context.Background(), db.GetPayCycleJobByUserPeriodParams{
 		UserID:      userID,
 		CyclePeriod: cyclePeriod(time.Now()),
@@ -447,6 +529,8 @@ func TestIntegration_TransferFailureReversal(t *testing.T) {
 	userID, coll, sav, clr, ext := fixtureUser2(t, pool)
 	income := int64(100_000)
 
+	resetExternalWallet(t, pool)
+
 	mock := newPaystackMock()
 	defer mock.server.Close()
 	payClient := payments.NewClient(mock.baseURL(), "test-secret")
@@ -466,13 +550,26 @@ func TestIntegration_TransferFailureReversal(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), paySvc, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err = q.CreatePayIn(context.Background(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "paystack",
+	})
+	require.NoError(t, err)
+	mock.setVerifyAmount(ref, income)
+	mock.setVerifyCurrency(ref, "NGN")
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), payments.Event{
 		Type:      "charge.success",
 		Reference: ref,
 		Data:      map[string]any{"reference": ref, "amount": income},
 	}))
 
-	q := db.New(pool)
+	q = db.New(pool)
 	job, err := q.GetPayCycleJobByUserPeriod(context.Background(), db.GetPayCycleJobByUserPeriodParams{
 		UserID:      userID,
 		CyclePeriod: cyclePeriod(time.Now()),
@@ -509,11 +606,22 @@ func TestIntegration_PayInIdempotentReference(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), &payments.Service{}, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err := q.CreatePayIn(ctx(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "sandbox",
+	})
+	require.NoError(t, err)
 	ev := payments.Event{Type: "charge.success", Reference: ref, Data: map[string]any{"reference": ref, "amount": income}}
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), ev))
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), ev)) // duplicate
 
-	q := db.New(pool)
+	q = db.New(pool)
 	txs, err := q.GetLedgerTransactionsByUser(context.Background(), db.GetLedgerTransactionsByUserParams{UserID: userID, Limit: 10})
 	require.NoError(t, err)
 	count := 0
@@ -538,6 +646,17 @@ func TestIntegration_ConcurrentPayInSameReference(t *testing.T) {
 
 	splitSvc := New(pool, ledger.New(), &payments.Service{}, nil, nil)
 	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err := q.CreatePayIn(ctx(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: income,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "sandbox",
+	})
+	require.NoError(t, err)
 
 	var wg sync.WaitGroup
 	successes := 0
@@ -566,7 +685,7 @@ func TestIntegration_ConcurrentPayInSameReference(t *testing.T) {
 	assert.Equal(t, income, balance(t, pool, sav))
 	assert.Equal(t, int64(0), balance(t, pool, coll))
 
-	q := db.New(pool)
+	q = db.New(pool)
 	txs, err := q.GetLedgerTransactionsByUser(context.Background(), db.GetLedgerTransactionsByUserParams{UserID: userID, Limit: 10})
 	require.NoError(t, err)
 	count := 0
@@ -587,17 +706,30 @@ func TestIntegration_RejectsUnverifiedPayInAmount(t *testing.T) {
 	_ = sav
 	_ = clr
 	_ = ext
-	// A non-positive amount is a no-op (money never credited).
+	// Amount comes from the pay_ins record (CHECK amount_kobo > 0), not event data.
 	splitSvc := New(pool, ledger.New(), &payments.Service{}, nil, nil)
+	ref := "payin:" + userID.String() + ":" + uuid.NewString()
+	q := db.New(pool)
+	_, err := q.CreatePayIn(ctx(), db.CreatePayInParams{
+		ID:         uuid.New(),
+		UserID:     userID,
+		Reference:  ref,
+		AmountKobo: 100_000,
+		Currency:   "NGN",
+		Status:     "pending",
+		Provider:   "sandbox",
+	})
+	require.NoError(t, err)
 	require.NoError(t, splitSvc.HandlePayIn(context.Background(), payments.Event{
 		Type:      "charge.success",
-		Reference: "payin:" + userID.String() + ":" + uuid.NewString(),
+		Reference: ref,
 		Data:      map[string]any{"amount": 0},
 	}))
-	q := db.New(pool)
-	count, err := q.GetLedgerTransactionsByUser(context.Background(), db.GetLedgerTransactionsByUserParams{UserID: userID, Limit: 10})
+	// Pay-in processed using amount from pay_ins record, not event data.
+	payIn, err := q.GetPayInByReference(context.Background(), ref)
 	require.NoError(t, err)
-	assert.Zero(t, count)
+	assert.Equal(t, "completed", payIn.Status)
+	assert.Equal(t, int64(100_000), payIn.AmountKobo)
 }
 
 // signPaystackWebhook computes the HMAC-SHA512 signature used by Paystack webhooks.
