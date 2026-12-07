@@ -3,7 +3,6 @@ package splits
 import (
 	"context"
 	"encoding/json"
-	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
@@ -469,16 +468,5 @@ func TestIntegration_RejectsUnverifiedPayInAmount(t *testing.T) {
 	q := db.New(pool)
 	count, err := q.GetLedgerTransactionsByUser(context.Background(), db.GetLedgerTransactionsByUserParams{UserID: userID, Limit: 10})
 	require.NoError(t, err)
-	assert.Empty(t, count)
-}
-
-func unwrapErr(err error) error {
-	if err == nil {
-		return nil
-	}
-	var chain []string
-	for cur := err; cur != nil; cur = errors.Unwrap(cur) {
-		chain = append(chain, cur.Error())
-	}
-	return fmt.Errorf("chain: %s", fmt.Sprint(chain))
+	assert.Zero(t, count)
 }
