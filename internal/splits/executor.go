@@ -92,17 +92,25 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 
 		entries := make([]ledger.Entry, 0, len(res.Allocations)+1)
 		var allocated int64
+		var heldForKYC int64
 		for _, a := range res.Allocations {
-			allocated += a.AmountKobo
 			ruleID, _ := uuid.Parse(a.RuleID)
 			rule, err := tx.GetSplitRuleByID(ctx, ruleID)
 			if err != nil {
 				return err
 			}
 			if rule.DestinationWalletID.Valid {
+				allocated += a.AmountKobo
 				entries = append(entries, ledger.Entry{WalletID: rule.DestinationWalletID.UUID, Direction: ledger.Credit, AmountKobo: a.AmountKobo})
 				continue
 			}
+			// Disbursement to a beneficiary is blocked until KYC is verified
+			// (ADR-008). The money stays in the collection wallet.
+			if user.KycStatus != "verified" {
+				heldForKYC += a.AmountKobo
+				continue
+			}
+			allocated += a.AmountKobo
 			// Beneficiary payout: money moves to clearing and a pending transfer is queued.
 			entries = append(entries, ledger.Entry{WalletID: clearing.ID, Direction: ledger.Credit, AmountKobo: a.AmountKobo})
 			key := transferKey(jobID, ruleID)
@@ -122,6 +130,10 @@ func (s *Service) HandlePayIn(ctx context.Context, ev payments.Event) error {
 			}, entries); err != nil {
 				return err
 			}
+		}
+		if heldForKYC > 0 {
+			s.notify.Create(ctx, tx, userID, "payout_held", "Payout held pending verification",
+				"Complete identity verification to send beneficiary payouts. Funds remain in your collection wallet.")
 		}
 		return nil
 	})

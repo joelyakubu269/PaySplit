@@ -16,13 +16,14 @@ type Config struct {
 	DatabaseURL string
 	JWTSecret   string
 
-	// KYC (Smile ID) — provider-independent at the call site, Smile ID here.
-	KYCProvider      string // "smile" (default) or "disabled"
-	KYCWebhookKey    string // HMAC key (KYC_HASH_KEY) used to hash BVN/NIN
-	SmilePartnerID   string
-	SmileAPIKey      string
-	SmileBaseURL     string // sandbox: https://testapi.smileidentity.com
-	SmileCallbackURL string
+	// KYC (Didit) — provider-independent at the call site, Didit here.
+	KYCProvider     string // "didit" (default) or "disabled"
+	KYCWebhookKey   string // HMAC key (KYC_HASH_KEY) used to hash BVN/NIN
+	DiditAPIKey     string
+	DiditBaseURL    string // default https://verification.didit.me
+	DiditEnv        string // "sandbox" (default) or "live"
+	DiditWebhookKey string // secret for X-Signature-V2 (optional)
+	DiditCallbackURL string
 
 	// Payments (Paystack).
 	PaystackSecretKey   string
@@ -47,12 +48,13 @@ func Load() (Config, error) {
 		Env:                 getenv("PAYSPLIT_ENV", "development"),
 		DatabaseURL:         os.Getenv("DATABASE_URL"),
 		JWTSecret:           os.Getenv("JWT_SECRET"),
-		KYCProvider:         getenv("KYC_PROVIDER", "smile"),
-		KYCWebhookKey:       os.Getenv("KYC_HASH_KEY"),
-		SmilePartnerID:      os.Getenv("SMILE_PARTNER_ID"),
-		SmileAPIKey:         os.Getenv("SMILE_API_KEY"),
-		SmileBaseURL:        getenv("SMILE_BASE_URL", "https://testapi.smileidentity.com"),
-		SmileCallbackURL:    os.Getenv("SMILE_CALLBACK_URL"),
+		KYCProvider:      getenv("KYC_PROVIDER", "didit"),
+		KYCWebhookKey:    os.Getenv("KYC_HASH_KEY"),
+		DiditAPIKey:      os.Getenv("DIDIT_API_KEY"),
+		DiditBaseURL:     getenv("DIDIT_BASE_URL", "https://verification.didit.me"),
+		DiditEnv:         getenv("DIDIT_ENV", "sandbox"),
+		DiditWebhookKey:  os.Getenv("DIDIT_WEBHOOK_SECRET"),
+		DiditCallbackURL: os.Getenv("DIDIT_CALLBACK_URL"),
 		PaystackSecretKey:   os.Getenv("PAYSTACK_SECRET_KEY"),
 		PaystackBaseURL:     getenv("PAYSTACK_BASE_URL", "https://api.paystack.co"),
 		PaystackCallbackURL: os.Getenv("PAYSTACK_CALLBACK_URL"),

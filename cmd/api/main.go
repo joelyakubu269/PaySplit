@@ -6,6 +6,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"strings"
 	"syscall"
 	"time"
 
@@ -63,8 +64,8 @@ func run() error {
 	paySvc := payments.New(pool, paystack)
 
 	var verifier kyc.Verifier
-	if cfg.KYCProvider == "smile" && cfg.SmileAPIKey != "" {
-		verifier = kyc.NewSmileID(cfg.SmileBaseURL, cfg.SmilePartnerID, cfg.SmileAPIKey)
+	if cfg.KYCProvider == "didit" && cfg.DiditAPIKey != "" {
+		verifier = kyc.NewDidit(cfg.DiditBaseURL, cfg.DiditAPIKey, cfg.DiditWebhookKey, strings.EqualFold(cfg.DiditEnv, "sandbox"))
 	}
 	kycSvc := kyc.New(pool, verifier, cfg.KYCWebhookKey, aud, notifier)
 
@@ -87,7 +88,7 @@ func run() error {
 	if base == "" {
 		base = "http://localhost:" + cfg.Port
 	}
-	kycSvc.SetCallbackURL(firstNonEmpty(cfg.SmileCallbackURL, base+"/v1/kyc/callback"))
+	kycSvc.SetCallbackURL(firstNonEmpty(cfg.DiditCallbackURL, base+"/v1/kyc/callback"))
 	paySvc.SetPayInCallbackURL(firstNonEmpty(cfg.PaystackCallbackURL, base+"/v1/payments/callback"))
 
 	// Recovery scheduler (ADR-005).

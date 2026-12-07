@@ -9,11 +9,11 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
-	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/audit"
 	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/joelyakubu269/paysplit/internal/notify"
+	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Errors surfaced to handlers.
@@ -22,6 +22,7 @@ var (
 	ErrAlreadyVerified      = errors.New("this identity is already verified on another account")
 	ErrProviderMissing      = errors.New("kyc provider is not configured")
 	ErrVerificationNotFound = errors.New("verification not found")
+	ErrSelfieRequired       = errors.New("selfie is required for BVN verification")
 )
 
 // Service is the provider-independent KYC business logic.
@@ -43,7 +44,8 @@ func New(pool *pgxpool.Pool, verifier Verifier, hashKey string, aud *audit.Servi
 // SetCallbackURL sets the absolute URL the provider posts verdicts to.
 func (s *Service) SetCallbackURL(u string) { s.callbackURL = u }
 
-// Submit records a verification request and forwards it to the provider.
+// SubmitVerification records a verification request, calls the provider, and
+// applies the (synchronous) result. The full ID number is never stored or logged.
 func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idType, idNumber, selfie string, liveness []string, callbackURL string) (db.KycVerification, error) {
 	idType = strings.ToUpper(strings.TrimSpace(idType))
 	if idType != IDTypeBVN && idType != IDTypeNIN {
@@ -56,6 +58,9 @@ func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idTy
 	if len(idNumber) < 4 {
 		return db.KycVerification{}, ErrInvalidIDType
 	}
+	if idType == IDTypeBVN && strings.TrimSpace(selfie) == "" {
+		return db.KycVerification{}, ErrSelfieRequired
+	}
 
 	hash := s.hash(idNumber)
 	q := db.New(s.pool)
@@ -67,14 +72,7 @@ func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idTy
 	if err != nil {
 		return db.KycVerification{}, err
 	}
-	nameParts := strings.Fields(user.FullName)
-	first, last := "", ""
-	if len(nameParts) > 0 {
-		first = nameParts[0]
-	}
-	if len(nameParts) > 1 {
-		last = nameParts[len(nameParts)-1]
-	}
+	first, last := splitName(user.FullName)
 
 	// Provider call outside any transaction (ADR-005).
 	res, err := s.verifier.Submit(ctx, VerifyRequest{
@@ -90,6 +88,9 @@ func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idTy
 		return db.KycVerification{}, err
 	}
 
+	dbStatus := dbStatus(res.Status)
+	tier := tierFor(idType, dbStatus)
+
 	var created db.KycVerification
 	err = db.WithTx(ctx, s.pool, func(tx *db.Queries) error {
 		v, err := tx.CreateKYCVerification(ctx, db.CreateKYCVerificationParams{
@@ -98,21 +99,23 @@ func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idTy
 			IDType:      idType,
 			IDHash:      hash,
 			IDLast4:     idNumber[len(idNumber)-4:],
-			Provider:    "smile",
+			Provider:    "didit",
 			ProviderRef: pgtype.Text{String: res.ProviderRef, Valid: res.ProviderRef != ""},
-			Status:      "pending",
+			Status:      dbStatus,
 		})
 		if err != nil {
 			return err
 		}
-		if _, err := tx.SetUserKYC(ctx, db.SetUserKYCParams{ID: userID, KycStatus: "pending", KycTier: user.KycTier}); err != nil {
+		if _, err := tx.SetUserKYC(ctx, db.SetUserKYCParams{ID: userID, KycStatus: dbStatus, KycTier: tier}); err != nil {
 			return err
 		}
+		meta := `{"status":"` + dbStatus + `","sandbox":` + boolStr(res.Sandbox) + `}`
 		s.audit.Log(ctx, tx, audit.Entry{
 			UserID:     uuid.NullUUID{UUID: userID, Valid: true},
 			Action:     "kyc.submit",
 			EntityType: "kyc_verification",
 			EntityID:   v.ID.String(),
+			Metadata:   []byte(meta),
 		})
 		created = v
 		return nil
@@ -120,12 +123,11 @@ func (s *Service) SubmitVerification(ctx context.Context, userID uuid.UUID, idTy
 	if err != nil {
 		return db.KycVerification{}, err
 	}
-	s.notify.Create(ctx, db.New(s.pool), userID, "kyc_pending", "Verification in progress", "We are verifying your identity.")
+	s.notifyUser(ctx, userID, dbStatus, res.Sandbox)
 	return created, nil
 }
 
-// HandleCallback processes a provider verdict. It is idempotent: a repeated
-// callback for the same job simply re-applies the same terminal state.
+// HandleCallback processes a provider webhook verdict (optional; idempotent).
 func (s *Service) HandleCallback(ctx context.Context, raw []byte) error {
 	if s.verifier == nil {
 		return ErrProviderMissing
@@ -141,7 +143,7 @@ func (s *Service) HandleCallback(ctx context.Context, raw []byte) error {
 		v, err := q.GetKYCVerificationByProviderRef(ctx, cb.ProviderRef)
 		if err != nil {
 			if db.IsNotFound(err) {
-				return nil // unknown job; acknowledge without acting
+				return nil
 			}
 			return err
 		}
@@ -150,15 +152,7 @@ func (s *Service) HandleCallback(ctx context.Context, raw []byte) error {
 			status = "verified"
 		}
 		if v.Status == status {
-			return nil // already applied
-		}
-		newTier := int16(0)
-		if cb.Verified {
-			if v.IDType == IDTypeNIN {
-				newTier = 2
-			} else {
-				newTier = 1
-			}
+			return nil
 		}
 		if _, err := q.UpdateKYCStatus(ctx, db.UpdateKYCStatusParams{
 			ID:          v.ID,
@@ -167,7 +161,8 @@ func (s *Service) HandleCallback(ctx context.Context, raw []byte) error {
 		}); err != nil {
 			return err
 		}
-		if _, err := q.SetUserKYC(ctx, db.SetUserKYCParams{ID: v.UserID, KycStatus: status, KycTier: newTier}); err != nil {
+		tier := tierFor(v.IDType, status)
+		if _, err := q.SetUserKYC(ctx, db.SetUserKYCParams{ID: v.UserID, KycStatus: status, KycTier: tier}); err != nil {
 			return err
 		}
 		s.audit.Log(ctx, q, audit.Entry{
@@ -181,9 +176,65 @@ func (s *Service) HandleCallback(ctx context.Context, raw []byte) error {
 	})
 }
 
-// List returns a user's verification history.
+// ListVerifications returns a user's verification history.
 func (s *Service) ListVerifications(ctx context.Context, userID uuid.UUID) ([]db.KycVerification, error) {
 	return db.New(s.pool).GetKYCVerificationsByUser(ctx, userID)
+}
+
+func (s *Service) notifyUser(ctx context.Context, userID uuid.UUID, status string, sandbox bool) {
+	prefix := ""
+	if sandbox {
+		prefix = "[sandbox] "
+	}
+	switch status {
+	case "verified":
+		s.notify.Create(ctx, db.New(s.pool), userID, "kyc_verified", prefix+"Verification successful", "Your identity was verified.")
+	case "rejected":
+		s.notify.Create(ctx, db.New(s.pool), userID, "kyc_rejected", prefix+"Verification failed", "Your identity could not be verified.")
+	default:
+		s.notify.Create(ctx, db.New(s.pool), userID, "kyc_review", prefix+"Verification in review", "Your verification needs manual review.")
+	}
+}
+
+// dbStatus maps a normalised outcome to the kyc_verifications.status CHECK value.
+func dbStatus(normalised string) string {
+	switch normalised {
+	case StatusVerified:
+		return "verified"
+	case StatusRejected:
+		return "rejected"
+	default:
+		return "pending"
+	}
+}
+
+// tierFor sets the user's KYC tier: NIN is a stronger check than BVN.
+func tierFor(idType, status string) int16 {
+	if status != "verified" {
+		return 0
+	}
+	if idType == IDTypeNIN {
+		return 2
+	}
+	return 1
+}
+
+func splitName(full string) (string, string) {
+	parts := strings.Fields(full)
+	if len(parts) == 0 {
+		return "", ""
+	}
+	if len(parts) == 1 {
+		return parts[0], ""
+	}
+	return parts[0], parts[len(parts)-1]
+}
+
+func boolStr(b bool) string {
+	if b {
+		return "true"
+	}
+	return "false"
 }
 
 // hash is HMAC-SHA256 of the ID number with the configured key (ADR-008).
