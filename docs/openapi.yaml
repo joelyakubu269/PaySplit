@@ -1,0 +1,1335 @@
+openapi: 3.0.3
+info:
+  title: PaySplit API
+  version: 1.0.0
+  description: >
+    Backend for PaySplit. Salary lands in a collection wallet and is split
+    automatically across savings wallets and beneficiaries according to
+    user-defined rules. All money is integer kobo; percentages are basis points.
+  contact:
+    name: PaySplit
+    url: https://github.com/joelyakubu269/paysplit
+servers:
+  - url: https://paysplit-fslv.onrender.com
+    description: Production (Render)
+  - url: http://localhost:8080
+    description: Local development
+tags:
+  - name: Health
+    description: Liveness and readiness checks
+  - name: Auth
+    description: Registration, login, token management, password reset
+  - name: KYC
+    description: Identity verification (BVN/NIN via Didit)
+  - name: Wallets
+    description: Wallet listing, savings creation, expected salary
+  - name: Beneficiaries
+    description: Beneficiary (payout destination) management
+  - name: Rules
+    description: Split rules (fixed/percent, priority, destinations)
+  - name: Payments
+    description: Pay-in initialization and sandbox simulation
+  - name: Transactions
+    description: Ledger transaction history with entries
+  - name: Notifications
+    description: In-app notifications
+  - name: Webhooks
+    description: Provider callbacks (no JWT required)
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [Health]
+      summary: Liveness and database reachability
+      security: []
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        '503':
+          description: Database unreachable
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: db_unavailable
+                  message: database unreachable
+
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register a new user and authenticate
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RegisterRequest'
+            example:
+              email: user@example.com
+              password: securepassword123
+              full_name: John Doe
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSuccessResponse'
+              example:
+                user:
+                  id: "550e8400-e29b-41d4-a716-446655440000"
+                  email: user@example.com
+                  full_name: John Doe
+                  kyc_status: unverified
+                  kyc_tier: 0
+                  expected_salary_kobo: 0
+                tokens:
+                  access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                  refresh_token: "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+                  expires_in: 900
+        '409':
+          description: Email already registered
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: email_taken
+                  message: email already registered
+        '400':
+          description: Invalid input (weak password, invalid email)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in with email and password
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/LoginRequest'
+            example:
+              email: user@example.com
+              password: securepassword123
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/AuthSuccessResponse'
+        '401':
+          description: Invalid credentials
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: invalid_credentials
+                  message: invalid email or password
+
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate access and refresh tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/TokenPair'
+              example:
+                access_token: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+                refresh_token: "bmV3LXJlZnJlc2ggdG9rZW4..."
+                expires_in: 900
+        '400':
+          description: Invalid or expired refresh token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh token (logout)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/RefreshRequest'
+            example:
+              refresh_token: "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+      responses:
+        '200':
+          description: Logged out
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: logged_out
+        '400':
+          description: Invalid token
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request a password reset email
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ForgotRequest'
+            example:
+              email: user@example.com
+      responses:
+        '200':
+          description: Accepted (always returns success to avoid email enumeration)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: if_the_email_exists_a_reset_link_was_sent
+
+  /v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Reset password with a token from email
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ResetRequest'
+            example:
+              token: "reset-token-from-email"
+              password: newsecurepassword123
+      responses:
+        '200':
+          description: Reset successful
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: password_reset
+        '400':
+          description: Invalid or expired token, weak password
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Get current authenticated user
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/UserResponse'
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440000"
+                email: user@example.com
+                full_name: John Doe
+                kyc_status: verified
+                kyc_tier: 1
+                expected_salary_kobo: 5000000
+        '401':
+          description: Unauthorized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/kyc/submit:
+    post:
+      tags: [KYC]
+      summary: Submit BVN or NIN for verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/KYCSubmitRequest'
+            example:
+              id_type: BVN
+              id_number: "22222222222"
+              selfie_image: "base64-encoded-selfie"
+              liveness_images:
+                - "base64-frame-1"
+                - "base64-frame-2"
+      responses:
+        '200':
+          description: Verification submitted
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/KYCSubmitResponse'
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440001"
+                status: verified
+                id_type: BVN
+                id_last4: "2222"
+                provider: didit
+                provider_ref: "didit-ref-123"
+        '409':
+          description: Already verified
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: already_verified
+                  message: this identity is already verified on another account
+        '400':
+          description: Invalid input (missing selfie for BVN, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '503':
+          description: KYC provider not configured
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/kyc:
+    get:
+      tags: [KYC]
+      summary: Get verification history
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/KYCVerification'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440001"
+                  status: verified
+                  id_type: BVN
+                  id_last4: "2222"
+                  provider: didit
+                - id: "550e8400-e29b-41d4-a716-446655440002"
+                  status: rejected
+                  id_type: NIN
+                  id_last4: "3333"
+                  provider: didit
+
+  /v1/kyc/callback:
+    post:
+      tags: [Webhooks]
+      summary: Didit provider verdict callback (no JWT)
+      security: []
+      requestBody:
+        description: Raw webhook payload with X-Signature-V2 header
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        '400':
+          description: Invalid body or signature
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/wallets:
+    get:
+      tags: [Wallets]
+      summary: List all wallets with balances
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/WalletView'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440010"
+                  name: collection
+                  kind: collection
+                  balance_kobo: 0
+                - id: "550e8400-e29b-41d4-a716-446655440011"
+                  name: Savings
+                  kind: savings
+                  balance_kobo: 2500000
+                - id: "550e8400-e29b-41d4-a716-446655440012"
+                  name: clearing
+                  kind: clearing
+                  balance_kobo: 0
+    post:
+      tags: [Wallets]
+      summary: Create a named savings wallet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/CreateWalletRequest'
+            example:
+              name: Emergency Fund
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/WalletView'
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440013"
+                name: Emergency Fund
+                kind: savings
+                balance_kobo: 0
+        '500':
+          description: Could not create wallet
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/wallets/expected-salary:
+    put:
+      tags: [Wallets]
+      summary: Set the expected salary gate (kobo)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/ExpectedSalaryRequest'
+            example:
+              expected_salary_kobo: 5000000
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  expected_salary_kobo:
+                    type: integer
+                    format: int64
+                    example: 5000000
+        '400':
+          description: Invalid salary (negative)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/beneficiaries:
+    get:
+      tags: [Beneficiaries]
+      summary: List all beneficiaries
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/BeneficiaryView'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440020"
+                  name: Mother
+                  bank_code: "058"
+                  account_number: "0123456789"
+                  account_name: "Jane Doe"
+    post:
+      tags: [Beneficiaries]
+      summary: Add a beneficiary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/BeneficiaryCreateRequest'
+            example:
+              name: Mother
+              bank_code: "058"
+              account_number: "0123456789"
+              account_name: "Jane Doe"
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/BeneficiaryView'
+              example:
+                id: "550e8400-e29b-41d4-a716-446655440020"
+                name: Mother
+                bank_code: "058"
+                account_number: "0123456789"
+                account_name: "Jane Doe"
+        '400':
+          description: Invalid beneficiary (missing fields, duplicate)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: invalid_beneficiary
+                  message: invalid beneficiary
+
+  /v1/beneficiaries/{id}:
+    delete:
+      tags: [Beneficiaries]
+      summary: Remove a beneficiary (soft delete)
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: deleted
+        '400':
+          description: Invalid ID format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Beneficiary not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: not_found
+                  message: beneficiary not found
+
+  /v1/rules:
+    get:
+      tags: [Rules]
+      summary: List active split rules
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/SplitRuleView'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440030"
+                  label: Monthly savings
+                  rule_type: percent
+                  amount_kobo: 0
+                  basis_points: 2000
+                  priority: 1
+                  destination_wallet_id: "550e8400-e29b-41d4-a716-446655440011"
+                  beneficiary_id: null
+                  active: true
+                - id: "550e8400-e29b-41d4-a716-446655440031"
+                  label: Rent to landlord
+                  rule_type: fixed
+                  amount_kobo: 1000000
+                  basis_points: 0
+                  priority: 2
+                  destination_wallet_id: null
+                  beneficiary_id: "550e8400-e29b-41d4-a716-446655440020"
+                  active: true
+    post:
+      tags: [Rules]
+      summary: Create a split rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SplitRuleCreateRequest'
+            example:
+              label: Monthly savings
+              rule_type: percent
+              basis_points: 2000
+              priority: 1
+              destination_wallet_id: "550e8400-e29b-41d4-a716-446655440011"
+      responses:
+        '201':
+          description: Created
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/SplitRuleView'
+        '400':
+          description: Invalid rule (bad type, missing destination, invalid priority, etc.)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: invalid_rule
+                  message: fixed rule needs a positive amount_kobo
+
+  /v1/rules/{id}:
+    delete:
+      tags: [Rules]
+      summary: Delete a split rule (soft delete)
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Deleted
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: deleted
+        '400':
+          description: Invalid ID format
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Rule not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/rules/{id}/active:
+    patch:
+      tags: [Rules]
+      summary: Enable or disable a split rule
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/SetActiveRequest'
+            example:
+              active: false
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  id:
+                    type: string
+                    format: uuid
+                  active:
+                    type: boolean
+        '400':
+          description: Invalid ID or request
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '404':
+          description: Rule not found
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/payments/pay-in:
+    post:
+      tags: [Payments]
+      summary: Initialize a Paystack payment link (returns authorization_url)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayInRequest'
+            example:
+              amount_kobo: 5000000
+      responses:
+        '200':
+          description: Initialized
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/InitializedTransaction'
+              example:
+                authorization_url: "https://checkout.paystack.com/abc123"
+                access_code: "AC_xyz789"
+                reference: "payin:550e8400-e29b-41d4-a716-446655440000:abc123"
+        '502':
+          description: Provider error (Paystack unavailable)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: provider_error
+                  message: could not start payment
+
+  /v1/sandbox/pay-in:
+    post:
+      tags: [Payments]
+      summary: Simulate a pay-in (disabled in production)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              $ref: '#/components/schemas/PayInRequest'
+            example:
+              amount_kobo: 5000000
+      responses:
+        '202':
+          description: Accepted (split processed synchronously)
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: accepted
+        '404':
+          description: Not found (disabled in production)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+              example:
+                error:
+                  code: not_found
+                  message: sandbox endpoints are disabled in production
+        '500':
+          description: Could not process sandbox pay-in
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/webhooks/paystack:
+    post:
+      tags: [Webhooks]
+      summary: Paystack webhook (signature-verified, no JWT)
+      security: []
+      requestBody:
+        description: Raw webhook payload with x-paystack-signature header
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+      responses:
+        '200':
+          description: Acknowledged
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: ok
+        '400':
+          description: Invalid signature or JSON
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Processing failed (will be retried by Paystack)
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+  /v1/transactions:
+    get:
+      tags: [Transactions]
+      summary: Get ledger transaction history with entries
+      parameters:
+        - name: limit
+          in: query
+          schema:
+            type: integer
+            default: 50
+            minimum: 1
+            maximum: 200
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/LedgerTransactionView'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440040"
+                  type: pay_in
+                  reference: "payin:550e8400-e29b-41d4-a716-446655440000:abc123"
+                  note: "salary pay-in"
+                  created_at: "2026-12-07T10:00:00Z"
+                  entries:
+                    - wallet_id: "00000000-0000-0000-0000-0000000000e1"
+                      direction: debit
+                      amount_kobo: 5000000
+                    - wallet_id: "550e8400-e29b-41d4-a716-446655440010"
+                      direction: credit
+                      amount_kobo: 5000000
+
+  /v1/notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications
+      responses:
+        '200':
+          description: OK
+          content:
+            application/json:
+              schema:
+                type: array
+                items:
+                  $ref: '#/components/schemas/NotificationView'
+              example:
+                - id: "550e8400-e29b-41d4-a716-446655440050"
+                  type: payout_success
+                  title: Transfer successful
+                  body: A beneficiary transfer completed.
+                  read: false
+                  created_at: "2026-12-07T10:05:00Z"
+
+  /v1/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      summary: Mark a notification as read
+      parameters:
+        - $ref: '#/components/parameters/IdPath'
+      responses:
+        '200':
+          description: Read
+          content:
+            application/json:
+              schema:
+                type: object
+                properties:
+                  status:
+                    type: string
+                    example: read
+        '400':
+          description: Invalid ID
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+        '500':
+          description: Could not update
+          content:
+            application/json:
+              schema:
+                $ref: '#/components/schemas/ErrorResponse'
+
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+      description: JWT access token from /v1/auth/login or /v1/auth/register
+
+  parameters:
+    IdPath:
+      name: id
+      in: path
+      required: true
+      schema:
+        type: string
+        format: uuid
+      description: UUID identifier
+
+  schemas:
+    # --- Common ---
+    ErrorResponse:
+      type: object
+      properties:
+        error:
+          type: object
+          required: [code, message]
+          properties:
+            code:
+              type: string
+              example: invalid_credentials
+            message:
+              type: string
+              example: invalid email or password
+
+    # --- Auth ---
+    RegisterRequest:
+      type: object
+      required: [email, password, full_name]
+      properties:
+        email:
+          type: string
+          format: email
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: securepassword123
+        full_name:
+          type: string
+          example: John Doe
+
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email:
+          type: string
+          format: email
+          example: user@example.com
+        password:
+          type: string
+          format: password
+          example: securepassword123
+
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token:
+          type: string
+          example: "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+
+    ForgotRequest:
+      type: object
+      required: [email]
+      properties:
+        email:
+          type: string
+          format: email
+          example: user@example.com
+
+    ResetRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token:
+          type: string
+          example: reset-token-from-email
+        password:
+          type: string
+          format: password
+          minLength: 8
+          example: newsecurepassword123
+
+    TokenPair:
+      type: object
+      properties:
+        access_token:
+          type: string
+          example: "eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9..."
+        refresh_token:
+          type: string
+          example: "dGhpcyBpcyBhIHJlZnJlc2ggdG9rZW4..."
+        expires_in:
+          type: integer
+          format: int64
+          description: Access token lifetime in seconds
+          example: 900
+
+    AuthSuccessResponse:
+      type: object
+      properties:
+        user:
+          $ref: '#/components/schemas/UserResponse'
+        tokens:
+          $ref: '#/components/schemas/TokenPair'
+
+    UserResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        email:
+          type: string
+          format: email
+        full_name:
+          type: string
+        kyc_status:
+          type: string
+          enum: [unverified, pending, verified, rejected]
+        kyc_tier:
+          type: integer
+          format: int32
+          minimum: 0
+          maximum: 2
+        expected_salary_kobo:
+          type: integer
+          format: int64
+          minimum: 0
+
+    # --- KYC ---
+    KYCSubmitRequest:
+      type: object
+      required: [id_type, id_number]
+      properties:
+        id_type:
+          type: string
+          enum: [BVN, NIN]
+          example: BVN
+        id_number:
+          type: string
+          description: NIN (11 digits) or BVN (11 digits); never logged
+          example: "22222222222"
+        selfie_image:
+          type: string
+          description: base64; required for BVN
+          example: "base64-encoded-selfie"
+        liveness_images:
+          type: array
+          items:
+            type: string
+          description: base64 frames, optional
+          example:
+            - "base64-frame-1"
+            - "base64-frame-2"
+
+    KYCSubmitResponse:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [verified, rejected, pending]
+        id_type:
+          type: string
+          enum: [BVN, NIN]
+        id_last4:
+          type: string
+        provider:
+          type: string
+        provider_ref:
+          type: string
+
+    KYCVerification:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        status:
+          type: string
+          enum: [verified, rejected, pending]
+        id_type:
+          type: string
+          enum: [BVN, NIN]
+        id_last4:
+          type: string
+        provider:
+          type: string
+
+    # --- Wallets ---
+    CreateWalletRequest:
+      type: object
+      properties:
+        name:
+          type: string
+          example: Emergency Fund
+
+    ExpectedSalaryRequest:
+      type: object
+      required: [expected_salary_kobo]
+      properties:
+        expected_salary_kobo:
+          type: integer
+          format: int64
+          minimum: 0
+          example: 5000000
+
+    WalletView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        kind:
+          type: string
+          enum: [collection, savings, clearing]
+        balance_kobo:
+          type: integer
+          format: int64
+
+    # --- Beneficiaries ---
+    BeneficiaryCreateRequest:
+      type: object
+      required: [name, bank_code, account_number]
+      properties:
+        name:
+          type: string
+          example: Mother
+        bank_code:
+          type: string
+          example: "058"
+        account_number:
+          type: string
+          example: "0123456789"
+        account_name:
+          type: string
+          example: Jane Doe
+
+    BeneficiaryView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        name:
+          type: string
+        bank_code:
+          type: string
+        account_number:
+          type: string
+        account_name:
+          type: string
+
+    # --- Rules ---
+    SplitRuleCreateRequest:
+      type: object
+      required: [label, rule_type, priority]
+      properties:
+        label:
+          type: string
+          example: Monthly savings
+        rule_type:
+          type: string
+          enum: [fixed, percent]
+          example: percent
+        amount_kobo:
+          type: integer
+          format: int64
+          description: Required for fixed rules
+          example: 1000000
+        basis_points:
+          type: integer
+          format: int64
+          minimum: 1
+          maximum: 10000
+          description: Required for percent rules (10000 = 100%)
+          example: 2000
+        priority:
+          type: integer
+          minimum: 1
+          example: 1
+        destination_wallet_id:
+          type: string
+          format: uuid
+          description: Savings wallet ID (exactly one of destination_wallet_id or beneficiary_id required)
+          example: "550e8400-e29b-41d4-a716-446655440011"
+        beneficiary_id:
+          type: string
+          format: uuid
+          description: Beneficiary ID (exactly one of destination_wallet_id or beneficiary_id required)
+          example: "550e8400-e29b-41d4-a716-446655440020"
+
+    SetActiveRequest:
+      type: object
+      required: [active]
+      properties:
+        active:
+          type: boolean
+          example: false
+
+    SplitRuleView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        label:
+          type: string
+        rule_type:
+          type: string
+          enum: [fixed, percent]
+        amount_kobo:
+          type: integer
+          format: int64
+        basis_points:
+          type: integer
+          format: int32
+        priority:
+          type: integer
+        destination_wallet_id:
+          type: string
+          format: uuid
+          nullable: true
+        beneficiary_id:
+          type: string
+          format: uuid
+          nullable: true
+        active:
+          type: boolean
+
+    # --- Payments ---
+    PayInRequest:
+      type: object
+      properties:
+        amount_kobo:
+          type: integer
+          format: int64
+          minimum: 1
+          example: 5000000
+
+    InitializedTransaction:
+      type: object
+      properties:
+        authorization_url:
+          type: string
+          example: "https://checkout.paystack.com/abc123"
+        access_code:
+          type: string
+          example: "AC_xyz789"
+        reference:
+          type: string
+          example: "payin:550e8400-e29b-41d4-a716-446655440000:abc123"
+
+    # --- Transactions ---
+    LedgerTransactionView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+          enum: [pay_in, allocation, settlement, reversal]
+        reference:
+          type: string
+        note:
+          type: string
+        created_at:
+          type: string
+          format: date-time
+        entries:
+          type: array
+          items:
+            $ref: '#/components/schemas/LedgerEntryView'
+
+    LedgerEntryView:
+      type: object
+      properties:
+        wallet_id:
+          type: string
+          format: uuid
+        direction:
+          type: string
+          enum: [credit, debit]
+        amount_kobo:
+          type: integer
+          format: int64
+
+    # --- Notifications ---
+    NotificationView:
+      type: object
+      properties:
+        id:
+          type: string
+          format: uuid
+        type:
+          type: string
+        title:
+          type: string
+        body:
+          type: string
+        read:
+          type: boolean
+        created_at:
+          type: string
+          format: date-time
