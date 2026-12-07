@@ -6,13 +6,19 @@ automatically across savings and beneficiaries according to user-defined rules.
 > Status: in progress. See `docs/open-items.md` for what remains.
 
 ## Live API
-- Base URL: _TODO_
+- Base URL: _TODO (set `PUBLIC_BASE_URL` and deploy to Render)_
 - OpenAPI spec: `openapi.yaml`
 - Postman collection: _TODO_
 
 ## How it works
-_TODO: three-sentence overview of the flow (sign up, KYC, collection account, rules,
-pay-in, split, payouts, history)._
+A user registers and completes KYC (BVN/NIN via Smile ID). Each user gets a
+collection wallet; a Paystack test payment (or the sandbox endpoint) pays the
+salary in. When the signed `charge.success` webhook arrives, PaySplit credits the
+collection wallet and runs the split engine over the user's active rules. Fixed
+and percentage allocations move to savings wallets or to a clearing wallet, and
+pending transfers are sent to beneficiaries; the provider's transfer webhook
+confirms each payout and the ledger is finalised. Balances, transactions and
+notifications are available over the API.
 
 ### Architecture
 _TODO: Mermaid architecture diagram._
@@ -35,18 +41,34 @@ Short summaries live in `docs/adr/`. Working conventions are in `docs/convention
 | 005 | Provider calls stay outside database transactions |
 | 006 | Split rule semantics |
 | 007 | Expected salary lives on the user |
-| 008 | KYC data minimisation |
-| 009 | Virtual account with a sandbox fallback |
-| 010 | Technology choices |
+| 008 | KYC data minimisation (provider: Smile ID) |
+| 009 | Collection account via Paystack test payment (sandbox fallback) |
+| 014 | Identifiers (UUIDs in Go, identity BIGINTs internally) |
 
 ## Endpoints
-_TODO: table grouped by area (auth, KYC, wallets, beneficiaries, rules, splits,
-transactions, webhooks). The OpenAPI file is the source of truth._
+The OpenAPI file (`openapi.yaml`) is the source of truth. Groups:
+
+- **Auth** (`/v1/auth/*`): register, login, refresh, logout, forgot/reset password, me.
+- **KYC** (`/v1/kyc/*`): submit (BVN/NIN), history, provider callback.
+- **Wallets** (`/v1/wallets*`): list with balances, add savings, set expected salary.
+- **Beneficiaries** (`/v1/beneficiaries*`): list, add, delete.
+- **Rules** (`/v1/rules*`): list, create, delete, enable/disable.
+- **Payments** (`/v1/payments/pay-in`, `/v1/sandbox/pay-in`): start a test payment.
+- **Transactions** (`/v1/transactions`): ledger history with double entries.
+- **Notifications** (`/v1/notifications*`): list, mark read.
+- **Webhooks** (`/v1/webhooks/paystack`, `/v1/kyc/callback`): provider callbacks, no JWT.
 
 ## Setup
 ```bash
 cp .env.example .env      # fill in sandbox keys; never commit .env
-# TODO: create database, run migrations, generate sqlc code, start the server
+# 1. create a Postgres database (Neon in production)
+# 2. run migrations (golang-migrate):
+#    migrate -path migrations -database "$DATABASE_URL" up
+# 3. generate sqlc code (if the toolchain is installed):
+#    sqlc generate
+# 4. run the server:
+set -a; source .env; set +a
+go run ./cmd/api
 ```
 
 ## Testing
@@ -55,7 +77,12 @@ go test ./...
 ```
 
 ## Known limitations
-_TODO: free-tier hosting sleeps after inactivity; sandbox-only behaviours; anything cut._
+- Free-tier hosting sleeps after inactivity; sandbox-only behaviours apply.
+- Paystack dedicated virtual accounts are unavailable on an unactivated account
+  (ADR-009), so pay-ins use a Paystack test payment and a real signed webhook.
+  See `docs/sandbox-findings.md`.
+- The payment-link path and the Smile ID integration have not been run end to end
+  without live sandbox keys; the adapters target the documented v3 APIs.
 
 ## License
 MIT

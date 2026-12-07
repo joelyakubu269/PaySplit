@@ -16,6 +16,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/audit"
 	"github.com/joelyakubu269/paysplit/internal/db"
@@ -23,15 +24,14 @@ import (
 	"github.com/joelyakubu269/paysplit/internal/ledger"
 	"github.com/joelyakubu269/paysplit/internal/notify"
 	"github.com/joelyakubu269/paysplit/internal/payments"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Errors surfaced to handlers.
 var (
-	ErrRuleInvalid      = errors.New("invalid rule")
-	ErrRuleNotFound     = errors.New("rule not found")
-	ErrDestinationReq   = errors.New("a rule needs exactly one destination")
-	ErrNotOwner         = errors.New("resource does not belong to the user")
+	ErrRuleInvalid    = errors.New("invalid rule")
+	ErrRuleNotFound   = errors.New("rule not found")
+	ErrDestinationReq = errors.New("a rule needs exactly one destination")
+	ErrNotOwner       = errors.New("resource does not belong to the user")
 )
 
 // Service holds the splits dependencies.

@@ -21,8 +21,8 @@ type SmileID struct {
 	apiKey     string
 	httpClient *http.Client
 
-	mu    sync.Mutex
-	token string
+	mu     sync.Mutex
+	token  string
 	expiry time.Time
 }
 

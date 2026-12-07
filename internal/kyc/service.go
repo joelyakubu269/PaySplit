@@ -9,18 +9,18 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/audit"
 	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/joelyakubu269/paysplit/internal/notify"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Errors surfaced to handlers.
 var (
-	ErrInvalidIDType   = errors.New("id_type must be BVN or NIN")
-	ErrAlreadyVerified = errors.New("this identity is already verified on another account")
-	ErrProviderMissing = errors.New("kyc provider is not configured")
+	ErrInvalidIDType        = errors.New("id_type must be BVN or NIN")
+	ErrAlreadyVerified      = errors.New("this identity is already verified on another account")
+	ErrProviderMissing      = errors.New("kyc provider is not configured")
 	ErrVerificationNotFound = errors.New("verification not found")
 )
 

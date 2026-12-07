@@ -225,6 +225,7 @@ func randomToken() (string, error) {
 	}
 	return base64.RawURLEncoding.EncodeToString(b), nil
 }
+
 // RequestPasswordReset creates a single-use reset token and emails it. To avoid
 // leaking which emails are registered, it always returns nil.
 func (s *Service) RequestPasswordReset(ctx context.Context, email string) error {

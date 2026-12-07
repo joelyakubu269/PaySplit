@@ -44,3 +44,12 @@ steals both the database and the key could brute-force them. The key therefore l
 only in environment variables, is at least 32 random bytes, and needs a rotation plan.
 Upgrade path if required: argon2id with a fixed secret pepper, which is also
 deterministic but makes each guess expensive.
+
+## Amendment 2026-12-07: provider is Smile ID
+The provider-independent `kyc.Verifier` interface is unchanged. The concrete
+adapter is Smile ID (v3 REST API: `POST /v3/token` for a JWT, then
+`/v3/enhanced_kyc` for ID-only checks or `/v3/biometric_kyc` with selfie +
+liveness frames; the verdict arrives asynchronously at `callback_url`). The
+provider name is stored per verification row so a future swap is a data change,
+not a schema change. The same data-minimisation rules apply: only an HMAC hash
+and the last four digits are stored, never the full number.

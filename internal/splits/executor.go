@@ -8,11 +8,11 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/joelyakubu269/paysplit/internal/engine"
 	"github.com/joelyakubu269/paysplit/internal/ledger"
 	"github.com/joelyakubu269/paysplit/internal/payments"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // HandlePayIn processes a verified charge.success: it credits the collection

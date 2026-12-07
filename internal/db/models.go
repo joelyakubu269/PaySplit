@@ -140,15 +140,15 @@ type Transfer struct {
 }
 
 type User struct {
-	ID                uuid.UUID
-	Email             string
-	PasswordHash      string
-	FullName          string
-	KycStatus         string
-	KycTier           int16
+	ID                 uuid.UUID
+	Email              string
+	PasswordHash       string
+	FullName           string
+	KycStatus          string
+	KycTier            int16
 	ExpectedSalaryKobo int64
-	CreatedAt         pgtype.Timestamptz
-	UpdatedAt         pgtype.Timestamptz
+	CreatedAt          pgtype.Timestamptz
+	UpdatedAt          pgtype.Timestamptz
 }
 
 type VirtualAccount struct {

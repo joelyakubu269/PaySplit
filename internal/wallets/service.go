@@ -60,10 +60,10 @@ func (s *Service) EnsureUserWallets(ctx context.Context, q *db.Queries, userID u
 
 // WalletView is a wallet with its derived balance.
 type WalletView struct {
-	ID         uuid.UUID `json:"id"`
-	Name       string    `json:"name"`
-	Kind       string    `json:"kind"`
-	BalanceKobo int64    `json:"balance_kobo"`
+	ID          uuid.UUID `json:"id"`
+	Name        string    `json:"name"`
+	Kind        string    `json:"kind"`
+	BalanceKobo int64     `json:"balance_kobo"`
 }
 
 // List returns a user's wallets with balances.

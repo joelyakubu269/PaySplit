@@ -29,11 +29,11 @@ func (s *Service) Submit(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	respond.JSON(w, http.StatusAccepted, map[string]any{
-		"id":         v.ID,
-		"status":     v.Status,
-		"id_type":    v.IDType,
-		"id_last4":   v.IDLast4,
-		"provider":   v.Provider,
+		"id":       v.ID,
+		"status":   v.Status,
+		"id_type":  v.IDType,
+		"id_last4": v.IDLast4,
+		"provider": v.Provider,
 	})
 }
 

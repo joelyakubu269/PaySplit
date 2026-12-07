@@ -7,15 +7,15 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgtype"
 	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/audit"
 	"github.com/joelyakubu269/paysplit/internal/db"
-	"github.com/jackc/pgx/v5/pgtype"
 )
 
 // Errors.
 var (
-	ErrInvalid = errors.New("invalid beneficiary")
+	ErrInvalid  = errors.New("invalid beneficiary")
 	ErrNotFound = errors.New("beneficiary not found")
 )
 

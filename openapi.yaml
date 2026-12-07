@@ -1,0 +1,359 @@
+openapi: 3.0.3
+info:
+  title: PaySplit API
+  version: 1.0.0
+  description: >
+    Backend for PaySplit. Salary lands in a collection wallet and is split
+    automatically across savings wallets and beneficiaries according to
+    user-defined rules. All money is integer kobo; percentages are basis points.
+servers:
+  - url: https://api.paysplit.app
+    description: Production
+  - url: http://localhost:8080
+    description: Local
+tags:
+  - name: Auth
+  - name: KYC
+  - name: Wallets
+  - name: Beneficiaries
+  - name: Rules
+  - name: Payments
+  - name: Transactions
+  - name: Notifications
+  - name: Webhooks
+security:
+  - bearerAuth: []
+paths:
+  /health:
+    get:
+      tags: [Auth]
+      summary: Liveness and database reachability
+      security: []
+      responses:
+        '200': { description: OK }
+        '503': { description: Database unreachable }
+  /v1/auth/register:
+    post:
+      tags: [Auth]
+      summary: Register and authenticate
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RegisterRequest' }
+      responses:
+        '201': { description: Created }
+        '409': { description: Email already registered }
+  /v1/auth/login:
+    post:
+      tags: [Auth]
+      summary: Log in
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LoginRequest' }
+      responses:
+        '200': { description: OK }
+        '401': { description: Invalid credentials }
+  /v1/auth/refresh:
+    post:
+      tags: [Auth]
+      summary: Rotate tokens
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200': { description: OK }
+  /v1/auth/logout:
+    post:
+      tags: [Auth]
+      summary: Revoke a refresh token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RefreshRequest' }
+      responses:
+        '200': { description: Logged out }
+  /v1/auth/forgot-password:
+    post:
+      tags: [Auth]
+      summary: Request a password reset
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ForgotRequest' }
+      responses:
+        '200': { description: Accepted }
+  /v1/auth/reset-password:
+    post:
+      tags: [Auth]
+      summary: Reset password with a token
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ResetRequest' }
+      responses:
+        '200': { description: Reset }
+  /v1/auth/me:
+    get:
+      tags: [Auth]
+      summary: Current user
+      responses:
+        '200': { description: OK }
+  /v1/kyc/submit:
+    post:
+      tags: [KYC]
+      summary: Submit BVN/NIN for verification
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/KYCSubmit' }
+      responses:
+        '202': { description: Pending }
+        '409': { description: Already verified }
+  /v1/kyc:
+    get:
+      tags: [KYC]
+      summary: Verification history
+      responses:
+        '200': { description: OK }
+  /v1/kyc/callback:
+    post:
+      tags: [Webhooks]
+      summary: Provider verdict callback (no JWT)
+      security: []
+      responses:
+        '200': { description: Acknowledged }
+  /v1/wallets:
+    get:
+      tags: [Wallets]
+      summary: List wallets with balances
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Wallets]
+      summary: Create a named savings wallet
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CreateWallet' }
+      responses:
+        '201': { description: Created }
+  /v1/wallets/expected-salary:
+    put:
+      tags: [Wallets]
+      summary: Set the expected salary gate (kobo)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ExpectedSalary' }
+      responses:
+        '200': { description: OK }
+  /v1/beneficiaries:
+    get:
+      tags: [Beneficiaries]
+      summary: List beneficiaries
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Beneficiaries]
+      summary: Add a beneficiary
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Beneficiary' }
+      responses:
+        '201': { description: Created }
+  /v1/beneficiaries/{id}:
+    delete:
+      tags: [Beneficiaries]
+      summary: Remove a beneficiary
+      parameters: [ { $ref: '#/components/parameters/ID' } ]
+      responses:
+        '200': { description: Deleted }
+  /v1/rules:
+    get:
+      tags: [Rules]
+      summary: List active split rules
+      responses:
+        '200': { description: OK }
+    post:
+      tags: [Rules]
+      summary: Create a split rule
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/Rule' }
+      responses:
+        '201': { description: Created }
+  /v1/rules/{id}:
+    delete:
+      tags: [Rules]
+      summary: Delete a rule
+      parameters: [ { $ref: '#/components/parameters/ID' } ]
+      responses:
+        '200': { description: Deleted }
+  /v1/rules/{id}/active:
+    patch:
+      tags: [Rules]
+      summary: Enable or disable a rule
+      parameters: [ { $ref: '#/components/parameters/ID' } ]
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/SetActive' }
+      responses:
+        '200': { description: OK }
+  /v1/payments/pay-in:
+    post:
+      tags: [Payments]
+      summary: Start a Paystack test payment (returns authorization_url)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PayIn' }
+      responses:
+        '200': { description: Initialized }
+  /v1/sandbox/pay-in:
+    post:
+      tags: [Payments]
+      summary: Simulate a pay-in (disabled in production)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PayIn' }
+      responses:
+        '202': { description: Accepted }
+  /v1/webhooks/paystack:
+    post:
+      tags: [Webhooks]
+      summary: Paystack webhook (signature-verified, no JWT)
+      security: []
+      responses:
+        '200': { description: Acknowledged }
+  /v1/transactions:
+    get:
+      tags: [Transactions]
+      summary: Ledger history with entries
+      responses:
+        '200': { description: OK }
+  /v1/notifications:
+    get:
+      tags: [Notifications]
+      summary: List notifications
+      responses:
+        '200': { description: OK }
+  /v1/notifications/{id}/read:
+    post:
+      tags: [Notifications]
+      summary: Mark a notification read
+      parameters: [ { $ref: '#/components/parameters/ID' } ]
+      responses:
+        '200': { description: Read }
+components:
+  securitySchemes:
+    bearerAuth: { type: http, scheme: bearer, bearerFormat: JWT }
+  parameters:
+    ID:
+      name: id
+      in: path
+      required: true
+      schema: { type: string, format: uuid }
+  schemas:
+    RegisterRequest:
+      type: object
+      required: [email, password, full_name]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string, minLength: 8 }
+        full_name: { type: string }
+    LoginRequest:
+      type: object
+      required: [email, password]
+      properties:
+        email: { type: string, format: email }
+        password: { type: string }
+    RefreshRequest:
+      type: object
+      required: [refresh_token]
+      properties:
+        refresh_token: { type: string }
+    ForgotRequest:
+      type: object
+      required: [email]
+      properties:
+        email: { type: string, format: email }
+    ResetRequest:
+      type: object
+      required: [token, password]
+      properties:
+        token: { type: string }
+        password: { type: string, minLength: 8 }
+    KYCSubmit:
+      type: object
+      required: [id_type, id_number]
+      properties:
+        id_type: { type: string, enum: [BVN, NIN] }
+        id_number: { type: string }
+        selfie_image: { type: string, description: base64, optional }
+        liveness_images:
+          type: array
+          items: { type: string }
+          description: base64 frames, optional
+    CreateWallet:
+      type: object
+      properties:
+        name: { type: string }
+    ExpectedSalary:
+      type: object
+      required: [expected_salary_kobo]
+      properties:
+        expected_salary_kobo: { type: integer, format: int64, minimum: 0 }
+    Beneficiary:
+      type: object
+      required: [name, bank_code, account_number]
+      properties:
+        name: { type: string }
+        bank_code: { type: string }
+        account_number: { type: string }
+        account_name: { type: string }
+    Rule:
+      type: object
+      required: [label, rule_type, priority]
+      properties:
+        label: { type: string }
+        rule_type: { type: string, enum: [fixed, percent] }
+        amount_kobo: { type: integer, format: int64, description: fixed only }
+        basis_points: { type: integer, format: int64, minimum: 1, maximum: 10000, description: percent only }
+        priority: { type: integer, minimum: 1 }
+        destination_wallet_id: { type: string, format: uuid, description: savings wallet }
+        beneficiary_id: { type: string, format: uuid, description: beneficiary }
+    SetActive:
+      type: object
+      required: [active]
+      properties:
+        active: { type: boolean }
+    PayIn:
+      type: object
+      properties:
+        amount_kobo: { type: integer, format: int64 }

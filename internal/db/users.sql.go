@@ -125,9 +125,9 @@ RETURNING id, email, password_hash, full_name, kyc_status, kyc_tier, expected_sa
 `
 
 type SetUserKYCParams struct {
-	ID       uuid.UUID
+	ID        uuid.UUID
 	KycStatus string
-	KycTier  int16
+	KycTier   int16
 }
 
 func (q *Queries) SetUserKYC(ctx context.Context, arg SetUserKYCParams) (User, error) {

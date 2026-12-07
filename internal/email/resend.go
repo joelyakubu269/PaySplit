@@ -14,10 +14,10 @@ import (
 
 // Sender posts to the Resend API.
 type Sender struct {
-	apiKey   string
-	from     string
-	baseURL  string
-	http     *http.Client
+	apiKey  string
+	from    string
+	baseURL string
+	http    *http.Client
 }
 
 // New builds a Resend sender. An empty apiKey disables sending.

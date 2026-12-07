@@ -5,10 +5,10 @@ import (
 	"net/http"
 
 	"github.com/google/uuid"
+	"github.com/jackc/pgx/v5/pgxpool"
 	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/joelyakubu269/paysplit/internal/httpx"
 	"github.com/joelyakubu269/paysplit/internal/respond"
-	"github.com/jackc/pgx/v5/pgxpool"
 )
 
 // History returns a user's ledger transactions with their entries.

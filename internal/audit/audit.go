@@ -6,8 +6,8 @@ import (
 	"context"
 
 	"github.com/google/uuid"
-	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/joelyakubu269/paysplit/internal/db"
 )
 
 // Service writes audit rows using the caller's queries (which may be bound to a

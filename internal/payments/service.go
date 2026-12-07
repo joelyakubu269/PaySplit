@@ -51,7 +51,9 @@ func (s *Service) SetOnPayIn(fn func(ctx context.Context, e Event) error) { s.on
 func (s *Service) SetOnTransfer(fn func(ctx context.Context, e Event) error) { s.onTransfer = fn }
 
 // SetEmailLookup installs the function used to resolve a user's email for pay-in.
-func (s *Service) SetEmailLookup(fn func(ctx context.Context, userID uuid.UUID) (string, error)) { s.emailFor = fn }
+func (s *Service) SetEmailLookup(fn func(ctx context.Context, userID uuid.UUID) (string, error)) {
+	s.emailFor = fn
+}
 
 // SetPayInCallbackURL sets the URL Paystack redirects to after a pay-in.
 func (s *Service) SetPayInCallbackURL(u string) { s.payInCallbackURL = u }

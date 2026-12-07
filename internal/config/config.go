@@ -17,20 +17,20 @@ type Config struct {
 	JWTSecret   string
 
 	// KYC (Smile ID) — provider-independent at the call site, Smile ID here.
-	KYCProvider     string // "smile" (default) or "disabled"
-	KYCWebhookKey   string // HMAC key (KYC_HASH_KEY) used to hash BVN/NIN
-	SmilePartnerID  string
-	SmileAPIKey     string
-	SmileBaseURL    string // sandbox: https://testapi.smileidentity.com
+	KYCProvider      string // "smile" (default) or "disabled"
+	KYCWebhookKey    string // HMAC key (KYC_HASH_KEY) used to hash BVN/NIN
+	SmilePartnerID   string
+	SmileAPIKey      string
+	SmileBaseURL     string // sandbox: https://testapi.smileidentity.com
 	SmileCallbackURL string
 
 	// Payments (Paystack).
-	PaystackSecretKey string
-	PaystackBaseURL   string // default https://api.paystack.co
+	PaystackSecretKey   string
+	PaystackBaseURL     string // default https://api.paystack.co
 	PaystackCallbackURL string
 
 	// Email (Resend).
-	ResendAPIKey   string
+	ResendAPIKey    string
 	ResendFromEmail string
 
 	// PublicBaseURL is used to build absolute callback URLs when a specific

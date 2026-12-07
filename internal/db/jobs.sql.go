@@ -19,12 +19,12 @@ RETURNING id, user_id, cycle_period, income_kobo, trigger, status, source_ref, a
 `
 
 type CreatePayCycleJobParams struct {
-	ID           uuid.UUID
-	UserID       uuid.UUID
-	CyclePeriod  string
-	IncomeKobo   int64
-	Trigger      string
-	SourceRef    pgtype.Text
+	ID          uuid.UUID
+	UserID      uuid.UUID
+	CyclePeriod string
+	IncomeKobo  int64
+	Trigger     string
+	SourceRef   pgtype.Text
 }
 
 func (q *Queries) CreatePayCycleJob(ctx context.Context, arg CreatePayCycleJobParams) (PayCycleJob, error) {
@@ -83,8 +83,8 @@ SELECT id, user_id, cycle_period, income_kobo, trigger, status, source_ref, atte
 `
 
 type GetPayCycleJobByUserPeriodParams struct {
-	UserID       uuid.UUID
-	CyclePeriod  string
+	UserID      uuid.UUID
+	CyclePeriod string
 }
 
 func (q *Queries) GetPayCycleJobByUserPeriod(ctx context.Context, arg GetPayCycleJobByUserPeriodParams) (PayCycleJob, error) {

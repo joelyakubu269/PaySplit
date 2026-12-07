@@ -15,8 +15,8 @@ import (
 	"fmt"
 
 	"github.com/google/uuid"
-	"github.com/joelyakubu269/paysplit/internal/db"
 	"github.com/jackc/pgx/v5/pgtype"
+	"github.com/joelyakubu269/paysplit/internal/db"
 )
 
 // Directions.
